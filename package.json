@@ -1,0 +1,19 @@
+{
+  "name": "jarvis-assistant",
+  "version": "1.0.0",
+  "description": "J.A.R.V.I.S. Personal AI Assistant",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "axios": "^1.6.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.3.1",
+    "express": "^4.18.2",
+    "express-session": "^1.17.3",
+    "googleapis": "^137.1.0",
+    "groq-sdk": "^1.2.0"
+  }
+}
