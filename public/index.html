@@ -1006,10 +1006,7 @@ function speakReply(text) {
   }
 }
 
-// Also used by the regular chat/welcome — same function
-function speak(text) {
-  speakReply(text);
-}
+// speak() removed — voice only in voice overlay//
 
 function stopSpeaking() {
   synth.cancel();
@@ -1296,7 +1293,7 @@ window.addEventListener('load', async () => {
   setTimeout(() => {
     const msg = `Good day. J.A.R.V.I.S. systems are fully operational. Click the microphone orb or the Voice Mode button to open the voice interface, where you and I may converse directly. How may I assist you, sir?`;
     addMsg('jarvis', msg);
-    speak(msg);
+    
   }, 800);
 
   if (window.location.search.includes('authed=1')) {
