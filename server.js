@@ -6,7 +6,6 @@ const cors = require('cors');
 const { google } = require('googleapis');
 const axios = require('axios');
 const Groq = require('groq-sdk');
-
 const path = require('path');
 const fs = require('fs');
 
@@ -77,7 +76,7 @@ function getOAuthClient() {
   return new google.auth.OAuth2(
     client_id,
     client_secret,
-    'http://localhost:3000/auth/callback'
+    process.env.GOOGLE_REDIRECT_URI
   );
 
 }
@@ -699,11 +698,20 @@ ${context || 'No additional context available'}
 
     const completion = await groq.chat.completions.create({
       model: 'llama-3.3-70b-versatile',
+
       messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: message }
+        {
+          role: 'system',
+          content: systemPrompt
+        },
+        {
+          role: 'user',
+          content: message
+        }
       ],
+
       max_tokens: 1000,
+
       temperature: 0.7
     });
 
