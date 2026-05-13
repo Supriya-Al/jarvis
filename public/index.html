@@ -1107,7 +1107,7 @@ async function askJarvis(text) {
           reply = `I encountered an issue transmitting your message, sir: ${err.error}`;
           el.querySelector('.msg-bub').textContent = '⚠️ ' + reply;
         }
-        speak(reply);
+        
         document.getElementById('chat-msgs').scrollTop = 99999;
         return;
       }
@@ -1119,7 +1119,7 @@ async function askJarvis(text) {
     if (isReadRequest && !isSendRequest && cachedEmails.length > 0) {
       showEmailCards(el, cachedEmails);
     }
-    speak(reply);
+    
   } catch(e) {
     el.querySelector('.msg-bub').textContent = 'Connection interference detected, sir.';
   }
@@ -1183,7 +1183,7 @@ async function sendEmailCompose() {
       closeCompose();
       toast('Transmission successful, sir.', 'success');
       addMsg('jarvis', `Certainly, sir. Your message to ${to} with subject "${subject}" has been transmitted successfully.`);
-      speak(`Transmission successful, sir. Your message has been sent to ${to}.`);
+      // no voice in chat mode
     } else {
       const err = await r.json();
       toast('Send failed: ' + (err.error || 'Unknown error'), 'error');
