@@ -472,7 +472,6 @@ header{
         <span class="nav-ico">⬡</span> ALL MODULES
       </button>
 
-      <!-- Sidebar orb now OPENS the voice overlay instead of inline listen -->
       <div class="voice-section">
         <div class="orb-wrap">
           <div class="orb-ring"></div>
@@ -549,7 +548,7 @@ header{
           <div class="mcard live">
             <div class="mc-top"><span class="mc-ico">🎙️</span><span class="mc-badge mcb-on">ONLINE</span></div>
             <div class="mc-name">VOICE</div>
-            <div class="mc-desc">Full voice conversation interface with waveform visualizer, speech-to-text, and British TTS responses.</div>
+            <div class="mc-desc">Full voice conversation interface with waveform visualizer, speech-to-text, and ElevenLabs TTS responses.</div>
           </div>
           <div class="mcard soon">
             <div class="mc-top"><span class="mc-ico">💬</span><span class="mc-badge mcb-soon">PHASE 2</span></div>
@@ -648,6 +647,9 @@ let audioCtx = null;
 let analyser = null;
 let micStream = null;
 const synth = window.speechSynthesis;
+
+// ── ELEVENLABS — current audio track ──
+let currentAudio = null;
 
 // Pre-load voices early (needed for Chrome)
 function preloadVoices() {
@@ -938,10 +940,14 @@ async function processVoiceQuery(text) {
   document.getElementById('chat-msgs').scrollTop = 99999;
 }
 
-// ── SPEAK — the key function, fully fixed ──
-function speakReply(text) {
+// ── SPEAK — ElevenLabs with browser TTS fallback ──
+async function speakReply(text) {
   // Cancel any ongoing speech
   synth.cancel();
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
+  }
 
   const clean = text
     .replace(/[*_#`~]/g, '')
@@ -950,24 +956,58 @@ function speakReply(text) {
 
   if (!clean) { setOrbState('idle'); return; }
 
-  const utt = new SpeechSynthesisUtterance(clean);
+  // Limit to 300 chars to save ElevenLabs free quota
+  const limited = clean.length > 300 ? clean.slice(0, 300) + '...' : clean;
+
+  setOrbState('speaking');
+  isSpeaking = true;
+
+  try {
+    const res = await fetch('/api/tts/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: limited })
+    });
+
+    if (!res.ok) throw new Error('TTS API failed');
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    currentAudio = new Audio(url);
+
+    currentAudio.onplay = () => {
+      isSpeaking = true;
+      setOrbState('speaking');
+    };
+    currentAudio.onended = () => {
+      isSpeaking = false;
+      setOrbState('idle');
+      URL.revokeObjectURL(url);
+      currentAudio = null;
+    };
+    currentAudio.onerror = () => {
+      isSpeaking = false;
+      setOrbState('idle');
+      fallbackSpeak(clean);
+    };
+
+    await currentAudio.play();
+
+  } catch(e) {
+    console.warn('ElevenLabs TTS failed, using browser fallback:', e.message);
+    fallbackSpeak(clean);
+  }
+}
+
+// ── BROWSER TTS FALLBACK (if ElevenLabs fails or quota runs out) ──
+function fallbackSpeak(text) {
+  const utt = new SpeechSynthesisUtterance(text);
   utt.rate = 0.90;
   utt.pitch = 0.78;
   utt.volume = 1.0;
-
-  utt.onstart = () => {
-    isSpeaking = true;
-    setOrbState('speaking');
-  };
-  utt.onend = () => {
-    isSpeaking = false;
-    setOrbState('idle');
-  };
-  utt.onerror = (e) => {
-    console.warn('TTS error:', e.error);
-    isSpeaking = false;
-    setOrbState('idle');
-  };
+  utt.onstart = () => { isSpeaking = true; setOrbState('speaking'); };
+  utt.onend = () => { isSpeaking = false; setOrbState('idle'); };
+  utt.onerror = () => { isSpeaking = false; setOrbState('idle'); };
 
   function pickVoice() {
     const voices = synth.getVoices();
@@ -982,34 +1022,20 @@ function speakReply(text) {
     );
   }
 
-  function doSpeak() {
-    const voice = pickVoice();
-    if (voice) utt.voice = voice;
-    synth.speak(utt);
-    // Chrome bug: synthesis can silently pause — kick it awake
-    setTimeout(() => { if (synth.paused) synth.resume(); }, 150);
-    setTimeout(() => { if (synth.paused) synth.resume(); }, 500);
-  }
-
-  const voices = synth.getVoices();
-  if (voices.length > 0) {
-    doSpeak();
-  } else {
-    // Voices not loaded yet — wait for event
-    function onVoicesReady() {
-      synth.removeEventListener('voiceschanged', onVoicesReady);
-      doSpeak();
-    }
-    synth.addEventListener('voiceschanged', onVoicesReady);
-    // Fallback timeout in case event never fires
-    setTimeout(() => { synth.removeEventListener('voiceschanged', onVoicesReady); doSpeak(); }, 2000);
-  }
+  const voice = pickVoice();
+  if (voice) utt.voice = voice;
+  synth.speak(utt);
+  setTimeout(() => { if (synth.paused) synth.resume(); }, 150);
+  setTimeout(() => { if (synth.paused) synth.resume(); }, 500);
 }
 
-// speak() removed — voice only in voice overlay//
-
+// ── STOP SPEAKING — updated to also stop ElevenLabs audio ──
 function stopSpeaking() {
   synth.cancel();
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
+  }
   isSpeaking = false;
   setOrbState('idle');
 }
@@ -1180,7 +1206,6 @@ async function sendEmailCompose() {
       closeCompose();
       toast('Transmission successful, sir.', 'success');
       addMsg('jarvis', `Certainly, sir. Your message to ${to} with subject "${subject}" has been transmitted successfully.`);
-      // no voice in chat mode
     } else {
       const err = await r.json();
       toast('Send failed: ' + (err.error || 'Unknown error'), 'error');
