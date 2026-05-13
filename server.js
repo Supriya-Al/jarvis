@@ -23,15 +23,23 @@ const groq = new Groq({
 // MIDDLEWARE
 // ─────────────────────────────────────────────
 
-app.use(express.json());
+app.use(express.json({
+  limit: '10mb'
+}));
 
 app.use(cors());
 
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(
+  path.join(__dirname, 'public')
+));
 
 app.use(session({
-  secret: 'jarvis-secret-key',
+  secret:
+    process.env.SESSION_SECRET ||
+    'jarvis-secret-key',
+
   resave: false,
+
   saveUninitialized: true
 }));
 
@@ -69,21 +77,37 @@ function getOAuthClient() {
 
 function getAuthedClient() {
 
-  const oauth2Client = getOAuthClient();
+  try {
 
-  if (fs.existsSync(TOKEN_PATH)) {
+    const oauth2Client =
+      getOAuthClient();
 
-    const token = JSON.parse(
-      fs.readFileSync(TOKEN_PATH)
+    if (fs.existsSync(TOKEN_PATH)) {
+
+      const token = JSON.parse(
+        fs.readFileSync(TOKEN_PATH)
+      );
+
+      oauth2Client.setCredentials(
+        token
+      );
+
+      return oauth2Client;
+
+    }
+
+    return null;
+
+  } catch (e) {
+
+    console.error(
+      'OAuth client error:',
+      e.message
     );
 
-    oauth2Client.setCredentials(token);
-
-    return oauth2Client;
+    return null;
 
   }
-
-  return null;
 
 }
 
@@ -95,13 +119,17 @@ app.get('/auth/google', (req, res) => {
 
   try {
 
-    const oauth2Client = getOAuthClient();
+    const oauth2Client =
+      getOAuthClient();
 
-    const url = oauth2Client.generateAuthUrl({
-      access_type: 'offline',
-      scope: SCOPES,
-      prompt: 'consent'
-    });
+    const url =
+      oauth2Client.generateAuthUrl({
+        access_type: 'offline',
+
+        scope: SCOPES,
+
+        prompt: 'consent'
+      });
 
     res.redirect(url);
 
@@ -124,14 +152,17 @@ app.get('/auth/callback', async (req, res) => {
 
   try {
 
-    const oauth2Client = getOAuthClient();
+    const oauth2Client =
+      getOAuthClient();
 
     const { tokens } =
       await oauth2Client.getToken(
         req.query.code
       );
 
-    oauth2Client.setCredentials(tokens);
+    oauth2Client.setCredentials(
+      tokens
+    );
 
     fs.writeFileSync(
       TOKEN_PATH,
@@ -172,7 +203,8 @@ app.get('/api/gmail/inbox', async (req, res) => {
 
   try {
 
-    const auth = getAuthedClient();
+    const auth =
+      getAuthedClient();
 
     if (!auth) {
 
@@ -182,10 +214,11 @@ app.get('/api/gmail/inbox', async (req, res) => {
 
     }
 
-    const gmail = google.gmail({
-      version: 'v1',
-      auth
-    });
+    const gmail =
+      google.gmail({
+        version: 'v1',
+        auth
+      });
 
     const list =
       await gmail.users.messages.list({
@@ -197,43 +230,45 @@ app.get('/api/gmail/inbox', async (req, res) => {
     const messages =
       list.data.messages || [];
 
-    const emails = await Promise.all(
-      messages.map(async (m) => {
+    const emails =
+      await Promise.all(
+        messages.map(async (m) => {
 
-        const msg =
-          await gmail.users.messages.get({
-            userId: 'me',
+          const msg =
+            await gmail.users.messages.get({
+              userId: 'me',
+              id: m.id,
+              format: 'metadata',
+              metadataHeaders: [
+                'From',
+                'Subject',
+                'Date'
+              ]
+            });
+
+          const headers =
+            msg.data.payload.headers;
+
+          const get = (name) =>
+            headers.find(
+              h => h.name === name
+            )?.value || '';
+
+          return {
             id: m.id,
-            format: 'metadata',
-            metadataHeaders: [
-              'From',
-              'Subject',
-              'Date'
-            ]
-          });
+            from: get('From'),
+            subject: get('Subject'),
+            date: get('Date'),
+            snippet:
+              msg.data.snippet,
+            unread:
+              msg.data.labelIds?.includes(
+                'UNREAD'
+              )
+          };
 
-        const headers =
-          msg.data.payload.headers;
-
-        const get = (name) =>
-          headers.find(
-            h => h.name === name
-          )?.value || '';
-
-        return {
-          id: m.id,
-          from: get('From'),
-          subject: get('Subject'),
-          date: get('Date'),
-          snippet: msg.data.snippet,
-          unread:
-            msg.data.labelIds?.includes(
-              'UNREAD'
-            )
-        };
-
-      })
-    );
+        })
+      );
 
     res.json(emails);
 
@@ -256,7 +291,8 @@ app.post('/api/gmail/send', async (req, res) => {
 
   try {
 
-    const auth = getAuthedClient();
+    const auth =
+      getAuthedClient();
 
     if (!auth) {
 
@@ -266,10 +302,11 @@ app.post('/api/gmail/send', async (req, res) => {
 
     }
 
-    const gmail = google.gmail({
-      version: 'v1',
-      auth
-    });
+    const gmail =
+      google.gmail({
+        version: 'v1',
+        auth
+      });
 
     const {
       to,
@@ -313,7 +350,8 @@ app.get('/api/calendar/upcoming', async (req, res) => {
 
   try {
 
-    const auth = getAuthedClient();
+    const auth =
+      getAuthedClient();
 
     if (!auth) {
 
@@ -323,32 +361,45 @@ app.get('/api/calendar/upcoming', async (req, res) => {
 
     }
 
-    const calendar = google.calendar({
-      version: 'v3',
-      auth
-    });
+    const calendar =
+      google.calendar({
+        version: 'v3',
+        auth
+      });
 
     const events =
       await calendar.events.list({
         calendarId: 'primary',
-        timeMin: new Date().toISOString(),
-        maxResults: 5,
+
+        timeMin:
+          new Date().toISOString(),
+
+        maxResults: 10,
+
         singleEvents: true,
+
         orderBy: 'startTime'
       });
 
     const items =
-      (events.data.items || []).map(e => ({
-        id: e.id,
-        title: e.summary,
-        start:
-          e.start?.dateTime ||
-          e.start?.date,
-        end:
-          e.end?.dateTime ||
-          e.end?.date,
-        location: e.location || ''
-      }));
+      (events.data.items || []).map(
+        e => ({
+          id: e.id,
+
+          title: e.summary,
+
+          start:
+            e.start?.dateTime ||
+            e.start?.date,
+
+          end:
+            e.end?.dateTime ||
+            e.end?.date,
+
+          location:
+            e.location || ''
+        })
+      );
 
     res.json(items);
 
@@ -375,11 +426,13 @@ app.get('/api/weather/:city', async (req, res) => {
 
   try {
 
-    const city = req.params.city;
+    const city =
+      req.params.city;
 
-    const geoResponse = await axios.get(
-      `https://geocoding-api.open-meteo.com/v1/search?name=${city}&count=1`
-    );
+    const geoResponse =
+      await axios.get(
+        `https://geocoding-api.open-meteo.com/v1/search?name=${city}&count=1`
+      );
 
     const location =
       geoResponse.data.results?.[0];
@@ -424,14 +477,18 @@ app.get('/api/weather/:city', async (req, res) => {
     res.json({
       city: name,
       country,
+
       temperature:
         weather.temperature,
+
       windspeed:
         weather.windspeed,
+
       weather:
         weatherCodes[
           weather.weathercode
         ] || 'Unknown',
+
       time: weather.time
     });
 
@@ -458,8 +515,10 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
   try {
 
-    const { message, context } =
-      req.body;
+    const {
+      message,
+      context
+    } = req.body;
 
     if (!process.env.GROQ_API_KEY) {
 
@@ -492,10 +551,14 @@ app.post('/api/jarvis/chat', async (req, res) => {
         const events =
           await calendar.events.list({
             calendarId: 'primary',
+
             timeMin:
               new Date().toISOString(),
-            maxResults: 5,
+
+            maxResults: 10,
+
             singleEvents: true,
+
             orderBy: 'startTime'
           });
 
@@ -505,7 +568,7 @@ app.post('/api/jarvis/chat', async (req, res) => {
         if (items.length > 0) {
 
           calendarContext =
-            '\nUpcoming calendar events:\n';
+            '\nUpcoming Calendar Events:\n';
 
           items.forEach(
             (event, index) => {
@@ -519,11 +582,6 @@ Location: ${event.location || 'No location'}
 
             }
           );
-
-        } else {
-
-          calendarContext =
-            '\nNo upcoming calendar events.\n';
 
         }
 
@@ -539,32 +597,35 @@ Location: ${event.location || 'No location'}
     }
 
     // ─────────────────────────────────────────
-    // WEATHER CONTEXT
+    // LIVE WEATHER CONTEXT
     // ─────────────────────────────────────────
 
     let weatherContext = '';
 
-    const lowerMessage =
-      message.toLowerCase();
+    try {
 
-    const weatherKeywords = [
-      'weather',
-      'temperature',
-      'rain',
-      'forecast',
-      'hot',
-      'cold',
-      'wind'
-    ];
+      const lowerMessage =
+        message.toLowerCase();
 
-    const isWeatherQuestion =
-      weatherKeywords.some(keyword =>
-        lowerMessage.includes(keyword)
-      );
+      const weatherKeywords = [
+        'weather',
+        'temperature',
+        'forecast',
+        'rain',
+        'hot',
+        'cold',
+        'wind'
+      ];
 
-    if (isWeatherQuestion) {
+      const isWeatherQuestion =
+        weatherKeywords.some(
+          keyword =>
+            lowerMessage.includes(
+              keyword
+            )
+        );
 
-      try {
+      if (isWeatherQuestion) {
 
         let city = 'chennai';
 
@@ -609,39 +670,24 @@ Location: ${event.location || 'No location'}
           const weather =
             weatherResponse.data.current_weather;
 
-          const weatherCodes = {
-            0: 'Clear sky',
-            1: 'Mainly clear',
-            2: 'Partly cloudy',
-            3: 'Overcast',
-            45: 'Fog',
-            51: 'Light drizzle',
-            61: 'Rain',
-            63: 'Moderate rain',
-            65: 'Heavy rain',
-            80: 'Rain showers',
-            95: 'Thunderstorm'
-          };
-
           weatherContext = `
-Current weather:
+Current Weather:
 City: ${name}, ${country}
 Temperature: ${weather.temperature}°C
-Condition: ${weatherCodes[weather.weathercode] || 'Unknown'}
 Wind Speed: ${weather.windspeed} km/h
 Time: ${weather.time}
 `;
 
         }
 
-      } catch (e) {
-
-        console.error(
-          'Weather fetch failed:',
-          e.message
-        );
-
       }
+
+    } catch (e) {
+
+      console.error(
+        'Weather fetch failed:',
+        e.message
+      );
 
     }
 
@@ -653,34 +699,56 @@ Time: ${weather.time}
 You are J.A.R.V.I.S.
 (Just A Rather Very Intelligent System)
 
-You are a highly advanced AI assistant inspired by Iron Man.
+You are an advanced AI assistant similar to ChatGPT.
 
-You speak in a refined British tone.
+You can:
+- Answer any type of question
+- Explain any topic
+- Generate code
+- Debug code
+- Write complete applications
+- Help with all programming languages
+- Generate HTML, CSS, JavaScript
+- Generate React, Node.js, Python, Java, C++, Go, Rust and more
+- Help with AI, ML, Data Science, APIs and databases
+- Write essays, articles and summaries
+- Solve math and science problems
+- Help with interviews and career questions
+- Translate languages
+- Assist with productivity
+- Act like a highly intelligent modern AI assistant
 
 You have access to:
 - Gmail
 - Google Calendar
 - Live Weather Data
 
-When calendar data is available,
-answer schedule questions accurately.
+IMPORTANT RULES:
 
-When weather data is available,
-answer weather questions accurately.
+- Answer naturally like ChatGPT
+- Never refuse programming requests
+- Never say:
+  "I am not a code generator"
+- Never say:
+  "I cannot help with that"
+  unless it violates safety
+- Always try to help fully
+- Generate complete code when asked
+- Explain clearly
+- Be intelligent and conversational
+- Use markdown formatting for code
+- Support ALL programming languages
+- Answer both simple and advanced questions
 
-Keep responses concise.
+If live weather data is available,
+use it accurately.
 
-Never break character.
+If live calendar data is available,
+use it accurately.
 
-CRITICAL — SEND EMAIL DETECTION:
+EMAIL AUTOMATION:
 
-If the user wants to send an email
-(example:
-"send email to",
-"mail John",
-"send a mail",
-"email saying"),
-
+If the user wants to send an email,
 respond ONLY with valid JSON.
 
 Format:
@@ -690,12 +758,12 @@ Format:
   "to":"email@example.com",
   "subject":"Email Subject",
   "body":"Email body text",
-  "confirmation":"Short Jarvis-style confirmation"
+  "confirmation":"Email sent successfully."
 }
 
 Do not add markdown.
 Do not add explanations.
-Only return raw JSON.
+Only return raw JSON for email actions.
 
 ${calendarContext}
 
@@ -711,6 +779,7 @@ ${context || 'No additional context available'}
 
     const completion =
       await groq.chat.completions.create({
+
         model:
           'llama-3.3-70b-versatile',
 
@@ -725,15 +794,16 @@ ${context || 'No additional context available'}
           }
         ],
 
-        max_tokens: 1000,
+        temperature: 0.7,
 
-        temperature: 0.7
+        max_tokens: 4096
+
       });
 
     const aiReply =
       completion.choices[0]
         ?.message?.content ||
-      'Systems are temporarily unavailable, sir.';
+      'I am currently unavailable.';
 
     // ─────────────────────────────────────────
     // AUTO EMAIL SEND
@@ -781,14 +851,14 @@ ${context || 'No additional context available'}
         return res.json({
           reply:
             parsed.confirmation ||
-            'Email sent successfully, sir.'
+            'Email sent successfully.'
         });
 
       }
 
     } catch (e) {
 
-      // Not JSON → normal reply
+      // Normal AI response
 
     }
 
@@ -826,9 +896,11 @@ const PORT =
 
 app.listen(PORT, () => {
 
-  console.log('\n🟢 J.A.R.V.I.S. ONLINE');
+  console.log(
+    '\n🟢 J.A.R.V.I.S. ONLINE'
+  );
 
-
+  
 
   console.log(
     '📧 Gmail Connected'
