@@ -12,6 +12,34 @@ const fs = require('fs');
 const app = express();
 
 // ─────────────────────────────────────────────
+// ENV CHECK
+// ─────────────────────────────────────────────
+
+console.log('\n========== ENV CHECK ==========');
+
+console.log(
+  'GROQ_API_KEY:',
+  process.env.GROQ_API_KEY ? 'FOUND' : 'MISSING'
+);
+
+console.log(
+  'GOOGLE_CLIENT_ID:',
+  process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING'
+);
+
+console.log(
+  'GOOGLE_CLIENT_SECRET:',
+  process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING'
+);
+
+console.log(
+  'GOOGLE_REDIRECT_URI:',
+  process.env.GOOGLE_REDIRECT_URI || 'MISSING'
+);
+
+console.log('===============================\n');
+
+// ─────────────────────────────────────────────
 // GROQ CLIENT
 // ─────────────────────────────────────────────
 
@@ -30,16 +58,23 @@ app.use(cors());
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.use(session({
-  secret: process.env.SESSION_SECRET || 'jarvis-secret-key',
+  secret:
+    process.env.SESSION_SECRET ||
+    'jarvis-secret-key',
+
   resave: false,
+
   saveUninitialized: true
 }));
 
 // ─────────────────────────────────────────────
-// GOOGLE OAUTH CONFIG
+// GOOGLE OAUTH
 // ─────────────────────────────────────────────
 
-const TOKEN_PATH = path.join(__dirname, 'token.json');
+const TOKEN_PATH = path.join(
+  __dirname,
+  'token.json'
+);
 
 const SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
@@ -68,15 +103,20 @@ function getAuthedClient() {
 
   try {
 
-    const oauth2Client = getOAuthClient();
+    const oauth2Client =
+      getOAuthClient();
 
-    if (fs.existsSync(TOKEN_PATH)) {
+    if (
+      fs.existsSync(TOKEN_PATH)
+    ) {
 
       const token = JSON.parse(
         fs.readFileSync(TOKEN_PATH)
       );
 
-      oauth2Client.setCredentials(token);
+      oauth2Client.setCredentials(
+        token
+      );
 
       return oauth2Client;
 
@@ -87,7 +127,7 @@ function getAuthedClient() {
   } catch (e) {
 
     console.error(
-      'OAuth client error:',
+      'OAuth error:',
       e.message
     );
 
@@ -98,6 +138,33 @@ function getAuthedClient() {
 }
 
 // ─────────────────────────────────────────────
+// DEBUG ROUTE
+// ─────────────────────────────────────────────
+
+app.get('/debug/auth', (req, res) => {
+
+  res.json({
+
+    groq:
+      !!process.env.GROQ_API_KEY,
+
+    googleClientId:
+      !!process.env.GOOGLE_CLIENT_ID,
+
+    googleSecret:
+      !!process.env.GOOGLE_CLIENT_SECRET,
+
+    redirect:
+      process.env.GOOGLE_REDIRECT_URI,
+
+    tokenExists:
+      fs.existsSync(TOKEN_PATH)
+
+  });
+
+});
+
+// ─────────────────────────────────────────────
 // AUTH ROUTES
 // ─────────────────────────────────────────────
 
@@ -105,13 +172,19 @@ app.get('/auth/google', (req, res) => {
 
   try {
 
-    const oauth2Client = getOAuthClient();
+    const oauth2Client =
+      getOAuthClient();
 
-    const url = oauth2Client.generateAuthUrl({
-      access_type: 'offline',
-      scope: SCOPES,
-      prompt: 'consent'
-    });
+    const url =
+      oauth2Client.generateAuthUrl({
+
+        access_type: 'offline',
+
+        scope: SCOPES,
+
+        prompt: 'consent'
+
+      });
 
     res.redirect(url);
 
@@ -123,45 +196,6 @@ app.get('/auth/google', (req, res) => {
     );
 
     res.status(500).send(
-      'Google authentication failed'
-    );
-
-  }
-
-});
-
-app.get('/auth/callback', async (req, res) => {
-
-  try {
-
-    const oauth2Client = getOAuthClient();
-
-    const { tokens } =
-      await oauth2Client.getToken(
-        req.query.code
-      );
-
-    oauth2Client.setCredentials(tokens);
-
-    fs.writeFileSync(
-      TOKEN_PATH,
-      JSON.stringify(tokens)
-    );
-
-    console.log(
-      '✅ Google account authenticated'
-    );
-
-    res.redirect('/?authed=1');
-
-  } catch (e) {
-
-    console.error(
-      'Auth callback error:',
-      e.message
-    );
-
-    res.status(500).send(
       'Authentication failed'
     );
 
@@ -169,434 +203,280 @@ app.get('/auth/callback', async (req, res) => {
 
 });
 
+app.get(
+  '/auth/callback',
+  async (req, res) => {
+
+    try {
+
+      const oauth2Client =
+        getOAuthClient();
+
+      const { tokens } =
+        await oauth2Client.getToken(
+          req.query.code
+        );
+
+      oauth2Client.setCredentials(
+        tokens
+      );
+
+      fs.writeFileSync(
+        TOKEN_PATH,
+        JSON.stringify(tokens)
+      );
+
+      console.log(
+        '✅ Google authenticated'
+      );
+
+      res.redirect('/?authed=1');
+
+    } catch (e) {
+
+      console.error(
+        'Auth callback error:',
+        e.message
+      );
+
+      res.status(500).send(
+        'Authentication failed'
+      );
+
+    }
+
+  }
+);
+
 app.get('/auth/status', (req, res) => {
 
-  const authed =
-    fs.existsSync(TOKEN_PATH);
-
-  res.json({ authed });
-
-});
-
-// ─────────────────────────────────────────────
-// GMAIL ROUTES
-// ─────────────────────────────────────────────
-
-app.get('/api/gmail/inbox', async (req, res) => {
-
-  try {
-
-    const auth = getAuthedClient();
-
-    if (!auth) {
-
-      return res.status(401).json({
-        error: 'Not authenticated'
-      });
-
-    }
-
-    const gmail = google.gmail({
-      version: 'v1',
-      auth
-    });
-
-    const list =
-      await gmail.users.messages.list({
-        userId: 'me',
-        maxResults: 10,
-        labelIds: ['INBOX']
-      });
-
-    const messages =
-      list.data.messages || [];
-
-    const emails = await Promise.all(
-      messages.map(async (m) => {
-
-        const msg =
-          await gmail.users.messages.get({
-            userId: 'me',
-            id: m.id,
-            format: 'metadata',
-            metadataHeaders: [
-              'From',
-              'Subject',
-              'Date'
-            ]
-          });
-
-        const headers =
-          msg.data.payload.headers;
-
-        const get = (name) =>
-          headers.find(
-            h => h.name === name
-          )?.value || '';
-
-        return {
-          id: m.id,
-          from: get('From'),
-          subject: get('Subject'),
-          date: get('Date'),
-          snippet: msg.data.snippet,
-          unread:
-            msg.data.labelIds?.includes(
-              'UNREAD'
-            )
-        };
-
-      })
-    );
-
-    res.json(emails);
-
-  } catch (e) {
-
-    console.error(
-      'Inbox error:',
-      e.message
-    );
-
-    res.status(500).json({
-      error: e.message
-    });
-
-  }
-
-});
-
-app.post('/api/gmail/send', async (req, res) => {
-
-  try {
-
-    const auth = getAuthedClient();
-
-    if (!auth) {
-
-      return res.status(401).json({
-        error: 'Not authenticated'
-      });
-
-    }
-
-    const gmail = google.gmail({
-      version: 'v1',
-      auth
-    });
-
-    const {
-      to,
-      subject,
-      body
-    } = req.body;
-
-    const raw = Buffer.from(
-      `To: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`
-    ).toString('base64url');
-
-    await gmail.users.messages.send({
-      userId: 'me',
-      requestBody: { raw }
-    });
-
-    res.json({
-      success: true
-    });
-
-  } catch (e) {
-
-    console.error(
-      'Send email error:',
-      e.message
-    );
-
-    res.status(500).json({
-      error: e.message
-    });
-
-  }
+  res.json({
+    authed:
+      fs.existsSync(TOKEN_PATH)
+  });
 
 });
 
 // ─────────────────────────────────────────────
-// CALENDAR ROUTES
+// GMAIL SEND
 // ─────────────────────────────────────────────
 
-app.get('/api/calendar/upcoming', async (req, res) => {
-
-  try {
-
-    const auth = getAuthedClient();
-
-    if (!auth) {
-
-      return res.status(401).json({
-        error: 'Not authenticated'
-      });
-
-    }
-
-    const calendar =
-      google.calendar({
-        version: 'v3',
-        auth
-      });
-
-    const events =
-      await calendar.events.list({
-        calendarId: 'primary',
-        timeMin: new Date().toISOString(),
-        maxResults: 5,
-        singleEvents: true,
-        orderBy: 'startTime'
-      });
-
-    const items =
-      (events.data.items || []).map(e => ({
-        id: e.id,
-        title: e.summary,
-        start:
-          e.start?.dateTime ||
-          e.start?.date,
-        end:
-          e.end?.dateTime ||
-          e.end?.date,
-        location:
-          e.location || ''
-      }));
-
-    res.json(items);
-
-  } catch (e) {
-
-    console.error(
-      'Calendar error:',
-      e.message
-    );
-
-    res.status(500).json({
-      error: e.message
-    });
-
-  }
-
-});
-
-// ─────────────────────────────────────────────
-// WEATHER ROUTE
-// ─────────────────────────────────────────────
-
-app.get('/api/weather/:city', async (req, res) => {
-
-  try {
-
-    const city = req.params.city;
-
-    const geoResponse =
-      await axios.get(
-        `https://geocoding-api.open-meteo.com/v1/search?name=${city}&count=1`
-      );
-
-    const location =
-      geoResponse.data.results?.[0];
-
-    if (!location) {
-
-      return res.status(404).json({
-        error: 'City not found'
-      });
-
-    }
-
-    const {
-      latitude,
-      longitude,
-      name,
-      country
-    } = location;
-
-    const weatherResponse =
-      await axios.get(
-        `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current_weather=true`
-      );
-
-    const weather =
-      weatherResponse.data.current_weather;
-
-    res.json({
-      city: name,
-      country,
-      temperature:
-        weather.temperature,
-      windspeed:
-        weather.windspeed,
-      weathercode:
-        weather.weathercode,
-      time: weather.time
-    });
-
-  } catch (e) {
-
-    console.error(
-      'Weather API error:',
-      e.message
-    );
-
-    res.status(500).json({
-      error: e.message
-    });
-
-  }
-
-});
-
-// ─────────────────────────────────────────────
-// JARVIS CHAT ROUTE
-// ─────────────────────────────────────────────
-
-app.post('/api/jarvis/chat', async (req, res) => {
-
-  try {
-
-    const { message, context } =
-      req.body;
-
-    if (!message) {
-
-      return res.status(400).json({
-        error: 'Message is required'
-      });
-
-    }
-
-    // ─────────────────────────────────────────
-    // CALENDAR CONTEXT
-    // ─────────────────────────────────────────
-
-    let calendarContext = '';
+app.post(
+  '/api/gmail/send',
+  async (req, res) => {
 
     try {
 
       const auth =
         getAuthedClient();
 
-      if (auth) {
+      if (!auth) {
 
-        const calendar =
-          google.calendar({
-            version: 'v3',
-            auth
-          });
-
-        const events =
-          await calendar.events.list({
-            calendarId: 'primary',
-            timeMin:
-              new Date().toISOString(),
-            maxResults: 5,
-            singleEvents: true,
-            orderBy: 'startTime'
-          });
-
-        const items =
-          events.data.items || [];
-
-        if (items.length > 0) {
-
-          calendarContext =
-            '\nUpcoming Events:\n';
-
-          items.forEach(
-            (event, index) => {
-
-              calendarContext += `
-${index + 1}. ${event.summary}
-Time: ${
-  event.start?.dateTime ||
-  event.start?.date
-}
-Location: ${
-  event.location ||
-  'No location'
-}
-`;
-
-            }
-          );
-
-        }
+        return res.status(401).json({
+          error:
+            'Google not authenticated'
+        });
 
       }
+
+      const gmail =
+        google.gmail({
+          version: 'v1',
+          auth
+        });
+
+      const {
+        to,
+        subject,
+        body
+      } = req.body;
+
+      const raw = Buffer.from(
+        `To: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`
+      ).toString('base64url');
+
+      await gmail.users.messages.send({
+
+        userId: 'me',
+
+        requestBody: {
+          raw
+        }
+
+      });
+
+      res.json({
+        success: true
+      });
 
     } catch (e) {
 
       console.error(
-        'Calendar fetch failed:',
+        'Send mail error:',
         e.message
       );
 
+      res.status(500).json({
+        error: e.message
+      });
+
     }
 
-    // ─────────────────────────────────────────
-    // WEATHER CONTEXT
-    // ─────────────────────────────────────────
+  }
+);
 
-    let weatherContext = '';
+// ─────────────────────────────────────────────
+// CALENDAR ROUTE
+// ─────────────────────────────────────────────
+
+app.get(
+  '/api/calendar/upcoming',
+  async (req, res) => {
 
     try {
 
-      const lower =
-        message.toLowerCase();
+      const auth =
+        getAuthedClient();
 
-      if (
-        lower.includes('weather') ||
-        lower.includes('temperature') ||
-        lower.includes('rain')
-      ) {
+      if (!auth) {
 
-        const geoResponse =
-          await axios.get(
-            `https://geocoding-api.open-meteo.com/v1/search?name=chennai&count=1`
-          );
-
-        const location =
-          geoResponse.data.results?.[0];
-
-        if (location) {
-
-          const weatherResponse =
-            await axios.get(
-              `https://api.open-meteo.com/v1/forecast?latitude=${location.latitude}&longitude=${location.longitude}&current_weather=true`
-            );
-
-          const weather =
-            weatherResponse.data.current_weather;
-
-          weatherContext = `
-Current Weather:
-Temperature: ${weather.temperature}°C
-Wind Speed: ${weather.windspeed} km/h
-`;
-
-        }
+        return res.status(401).json({
+          error:
+            'Google not authenticated'
+        });
 
       }
+
+      const calendar =
+        google.calendar({
+          version: 'v3',
+          auth
+        });
+
+      const events =
+        await calendar.events.list({
+
+          calendarId: 'primary',
+
+          timeMin:
+            new Date().toISOString(),
+
+          maxResults: 5,
+
+          singleEvents: true,
+
+          orderBy: 'startTime'
+
+        });
+
+      res.json(
+        events.data.items || []
+      );
 
     } catch (e) {
 
       console.error(
-        'Weather fetch failed:',
+        'Calendar error:',
         e.message
       );
 
+      res.status(500).json({
+        error: e.message
+      });
+
     }
 
-    // ─────────────────────────────────────────
-    // SYSTEM PROMPT
-    // ─────────────────────────────────────────
+  }
+);
 
-    const systemPrompt = `
+// ─────────────────────────────────────────────
+// WEATHER ROUTE
+// ─────────────────────────────────────────────
+
+app.get(
+  '/api/weather/:city',
+  async (req, res) => {
+
+    try {
+
+      const city =
+        req.params.city;
+
+      const geo =
+        await axios.get(
+          `https://geocoding-api.open-meteo.com/v1/search?name=${city}&count=1`
+        );
+
+      const location =
+        geo.data.results?.[0];
+
+      if (!location) {
+
+        return res.status(404).json({
+          error:
+            'City not found'
+        });
+
+      }
+
+      const weather =
+        await axios.get(
+          `https://api.open-meteo.com/v1/forecast?latitude=${location.latitude}&longitude=${location.longitude}&current_weather=true`
+        );
+
+      res.json({
+        city: location.name,
+        country:
+          location.country,
+        weather:
+          weather.data.current_weather
+      });
+
+    } catch (e) {
+
+      console.error(
+        'Weather error:',
+        e.message
+      );
+
+      res.status(500).json({
+        error: e.message
+      });
+
+    }
+
+  }
+);
+
+// ─────────────────────────────────────────────
+// JARVIS CHAT
+// ─────────────────────────────────────────────
+
+app.post(
+  '/api/jarvis/chat',
+  async (req, res) => {
+
+    try {
+
+      const {
+        message,
+        context
+      } = req.body;
+
+      if (!message) {
+
+        return res.status(400).json({
+          error:
+            'Message required'
+        });
+
+      }
+
+      // ─────────────────────────────────────
+      // SYSTEM PROMPT
+      // ─────────────────────────────────────
+
+      const systemPrompt = `
 You are J.A.R.V.I.S.
 (Just A Rather Very Intelligent System)
 
@@ -604,16 +484,14 @@ You are an advanced AI assistant similar to ChatGPT.
 
 You can:
 - Answer any question
-- Generate code
+- Write code
 - Debug applications
-- Build full stack apps
+- Help with AI/ML
+- Build websites
 - Help with all programming languages
-- Solve technical problems
-- Explain concepts
-- Help with AI/ML/Data Science
-- Write essays and summaries
+- Explain technical concepts
+- Write essays
 - Translate languages
-- Solve math and science problems
 
 You also have access to:
 - Gmail
@@ -622,14 +500,13 @@ You also have access to:
 
 IMPORTANT:
 - Always answer naturally
-- Never say you cannot code
-- Always try to help fully
-- Return complete code when requested
-- Use markdown formatting for code
+- Never refuse coding help
+- Keep responses concise
+- Use markdown for code
 
-EMAIL AUTOMATION RULE:
-If the user asks to send an email,
-respond ONLY in RAW JSON.
+EMAIL RULE:
+If user wants to send email,
+respond ONLY in raw JSON.
 
 Format:
 {
@@ -640,212 +517,191 @@ Format:
   "confirmation":"Email sent successfully sir."
 }
 
-NO markdown.
-NO explanation.
-ONLY raw JSON.
+No markdown.
+No explanations.
 
-${calendarContext}
-
-${weatherContext}
-
-Extra Context:
+Context:
 ${context || 'None'}
 `;
 
-    // ─────────────────────────────────────────
-    // GROQ API CALL
-    // ─────────────────────────────────────────
+      // ─────────────────────────────────────
+      // GROQ API CALL
+      // ─────────────────────────────────────
 
-    const completion =
-      await groq.chat.completions.create({
+      const completion =
+        await groq.chat.completions.create({
 
-        model: 'llama-3.3-70b-versatile',
+          model:
+            'llama-3.1-8b-instant',
 
-        messages: [
-          {
-            role: 'system',
-            content: systemPrompt
-          },
-          {
-            role: 'user',
-            content: message
+          messages: [
+
+            {
+              role: 'system',
+              content:
+                systemPrompt
+            },
+
+            {
+              role: 'user',
+              content: message
+            }
+
+          ],
+
+          temperature: 0.7,
+
+          max_tokens: 300
+
+        });
+
+      const aiReply =
+        completion.choices[0]
+          ?.message?.content ||
+        'Systems offline, sir.';
+
+      // ─────────────────────────────────────
+      // AUTO EMAIL SEND
+      // ─────────────────────────────────────
+
+      try {
+
+        const cleanReply =
+          aiReply
+            .replace(/```json/g, '')
+            .replace(/```/g, '')
+            .trim();
+
+        const parsed =
+          JSON.parse(cleanReply);
+
+        if (
+          parsed.action ===
+          'send_email'
+        ) {
+
+          const auth =
+            getAuthedClient();
+
+          if (!auth) {
+
+            return res.json({
+              reply:
+                'Google account not authenticated, sir.'
+            });
+
           }
-        ],
 
-        temperature: 0.5,
-        max_tokens: 700
+          const gmail =
+            google.gmail({
+              version: 'v1',
+              auth
+            });
 
-      });
+          const raw = Buffer.from(
+            `To: ${parsed.to}\r\nSubject: ${parsed.subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${parsed.body}`
+          ).toString(
+            'base64url'
+          );
 
-    const aiReply =
-      completion.choices[0]?.message
-        ?.content ||
-      'Systems temporarily offline, sir.';
+          await gmail.users.messages.send({
 
-    // ─────────────────────────────────────────
-    // AUTO EMAIL SEND
-    // ─────────────────────────────────────────
+            userId: 'me',
 
-    try {
+            requestBody: {
+              raw
+            }
 
-      const cleanReply =
-        aiReply
-          .replace(/```json/g, '')
-          .replace(/```/g, '')
-          .trim();
+          });
 
-      const parsed =
-        JSON.parse(cleanReply);
+          return res.json({
 
-      if (
-        parsed.action ===
-        'send_email'
-      ) {
+            reply:
+              parsed.confirmation ||
+              'Email sent successfully, sir.'
 
-        const auth =
-          getAuthedClient();
-
-        if (!auth) {
-
-          return res.status(401).json({
-            error:
-              'Google account not authenticated'
           });
 
         }
 
-        const gmail =
-          google.gmail({
-            version: 'v1',
-            auth
-          });
+      } catch (e) {
 
-        const raw = Buffer.from(
-          `To: ${parsed.to}\r\nSubject: ${parsed.subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${parsed.body}`
-        ).toString('base64url');
+        // normal response
 
-        await gmail.users.messages.send({
-          userId: 'me',
-          requestBody: {
-            raw
-          }
-        });
+      }
+
+      // ─────────────────────────────────────
+      // NORMAL RESPONSE
+      // ─────────────────────────────────────
+
+      res.json({
+        reply: aiReply
+      });
+
+    } catch (e) {
+
+      console.error(
+        'Jarvis chat error:',
+        e.response?.data ||
+        e.message
+      );
+
+      // RATE LIMIT
+      if (
+        e.status === 429 ||
+        e.code === 429 ||
+        e.message?.includes(
+          'rate_limit'
+        )
+      ) {
+
+        console.log(
+          '⚠️ GROQ RATE LIMIT'
+        );
 
         return res.json({
+
           reply:
-            parsed.confirmation ||
-            'Email sent successfully, sir.'
+            'J.A.R.V.I.S. systems are overloaded due to API rate limits, sir. Please try again later.'
+
         });
 
       }
 
-    } catch (e) {
-
-      // Normal response
-
-    }
-
-    // ─────────────────────────────────────────
-    // NORMAL RESPONSE
-    // ─────────────────────────────────────────
-
-    res.json({
-      reply: aiReply
-    });
-
-  } catch (e) {
-
-    // ─────────────────────────────────────────
-    // ERROR HANDLER
-    // ─────────────────────────────────────────
-
-    console.error('\n🚨 JARVIS ERROR');
-
-    console.error(
-      'Message:',
-      e.message
-    );
-
-    if (e.status) {
-
-      console.error(
-        'Status Code:',
-        e.status
-      );
-
-    }
-
-    if (e.response?.data) {
-
-      console.error(
-        'API Response:',
-        JSON.stringify(
-          e.response.data,
-          null,
-          2
+      // INVALID API KEY
+      if (
+        e.message?.includes(
+          'invalid_api_key'
+        ) ||
+        e.message?.includes(
+          'Incorrect API key'
         )
-      );
+      ) {
 
-    }
+        return res.json({
 
-    // RATE LIMIT
+          reply:
+            'J.A.R.V.I.S. authentication systems failed, sir.'
 
-    if (
-      e.status === 429 ||
-      e.message?.includes(
-        'rate_limit'
-      ) ||
-      e.message?.includes(
-        'Rate limit'
-      )
-    ) {
+        });
 
-      console.error(
-        '❌ GROQ RATE LIMIT REACHED'
-      );
+      }
 
-      return res.status(429).json({
+      // DEFAULT
+      return res.json({
+
         reply:
-          'J.A.R.V.I.S. systems are overloaded due to API rate limits, sir. Please try again later.'
+          'Systems temporarily unstable, sir.'
+
       });
 
     }
-
-    // INVALID API KEY
-
-    if (
-      e.message?.includes(
-        'Unauthorized'
-      ) ||
-      e.message?.includes(
-        'invalid_api_key'
-      )
-    ) {
-
-      console.error(
-        '❌ INVALID GROQ API KEY'
-      );
-
-      return res.status(401).json({
-        reply:
-          'J.A.R.V.I.S. authentication systems failed, sir.'
-      });
-
-    }
-
-    // DEFAULT ERROR
-
-    return res.status(500).json({
-      reply:
-        'Systems momentarily offline, sir.'
-    });
 
   }
-
-});
+);
 
 // ─────────────────────────────────────────────
-// ROOT ROUTE
+// ROOT
 // ─────────────────────────────────────────────
 
 app.get('/', (req, res) => {
@@ -870,23 +726,23 @@ app.listen(PORT, () => {
   );
 
   console.log(
-    `🌐 Running on port ${PORT}`
+    `🌐 PORT ${PORT}`
   );
 
   console.log(
-    '📧 Gmail Connected'
+    '📧 Gmail Ready'
   );
 
   console.log(
-    '📅 Calendar Connected'
+    '📅 Calendar Ready'
   );
 
   console.log(
-    '🌦️ Weather Connected'
+    '🌦️ Weather Ready'
   );
 
   console.log(
-    '🧠 Groq AI Connected\n'
+    '🧠 Groq AI Ready\n'
   );
 
 });
