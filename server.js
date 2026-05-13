@@ -828,9 +828,7 @@ app.listen(PORT, () => {
 
   console.log('\n🟢 J.A.R.V.I.S. ONLINE');
 
-  console.log(
-    `🌐 http://localhost:${PORT}`
-  );
+
 
   console.log(
     '📧 Gmail Connected'
