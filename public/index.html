@@ -617,7 +617,7 @@ async function checkAuth() {
         }
       } catch(e) {}
       try {
-        const cr = await fetch('/api/calendar/today');
+        const cr = await fetch('/api/calendar/upcoming');
         if (cr.ok) {
           const events = await cr.json();
           calContext = events.map(e => `EVENT: ${e.title} | TIME: ${new Date(e.start).toLocaleTimeString()} | LOCATION: ${e.location}`).join('\n');
@@ -1048,7 +1048,7 @@ async function fetchFreshContext(text, ctx) {
   }
   if (/calendar|schedule|meeting|event|today|week/i.test(text)) {
     try {
-      const r = await fetch('/api/calendar/today');
+      const r = await fetch('/api/calendar/upcoming');
       if (r.ok) {
         const events = await r.json();
         calContext = events.map(e => `EVENT: ${e.title} | TIME: ${new Date(e.start).toLocaleTimeString()} | LOCATION: ${e.location}`).join('\n');
@@ -1232,7 +1232,7 @@ async function loadCalendar() {
   const wrap = document.getElementById('cal-wrap');
   wrap.innerHTML = '<div class="list-empty"><span class="tdots"><span></span><span></span><span></span></span><br><br>SYNCING CALENDAR...</div>';
   try {
-    const r = await fetch('/api/calendar/today');
+    const r = await fetch('/api/calendar/upcoming');
     if (!r.ok) { wrap.innerHTML = '<div class="list-empty">⚠ NOT AUTHENTICATED</div>'; return; }
     const events = await r.json();
     document.getElementById('badge-cal').textContent = events.length;
