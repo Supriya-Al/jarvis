@@ -39,11 +39,6 @@ app.use(session({
 // GOOGLE OAUTH CONFIG
 // ─────────────────────────────────────────────
 
-const CREDENTIALS_PATH = path.join(
-  __dirname,
-  'credentials.json'
-);
-
 const TOKEN_PATH = path.join(
   __dirname,
   'token.json'
@@ -64,18 +59,9 @@ const SCOPES = [
 
 function getOAuthClient() {
 
-  const creds = JSON.parse(
-    fs.readFileSync(CREDENTIALS_PATH)
-  );
-
-  const {
-    client_secret,
-    client_id
-  } = creds.web || creds.installed;
-
   return new google.auth.OAuth2(
-    client_id,
-    client_secret,
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_CLIENT_SECRET,
     process.env.GOOGLE_REDIRECT_URI
   );
 
@@ -107,15 +93,30 @@ function getAuthedClient() {
 
 app.get('/auth/google', (req, res) => {
 
-  const oauth2Client = getOAuthClient();
+  try {
 
-  const url = oauth2Client.generateAuthUrl({
-    access_type: 'offline',
-    scope: SCOPES,
-    prompt: 'consent'
-  });
+    const oauth2Client = getOAuthClient();
 
-  res.redirect(url);
+    const url = oauth2Client.generateAuthUrl({
+      access_type: 'offline',
+      scope: SCOPES,
+      prompt: 'consent'
+    });
+
+    res.redirect(url);
+
+  } catch (e) {
+
+    console.error(
+      'Google auth error:',
+      e.message
+    );
+
+    res.status(500).send(
+      'Google authentication failed'
+    );
+
+  }
 
 });
 
@@ -146,7 +147,9 @@ app.get('/auth/callback', async (req, res) => {
       e.message
     );
 
-    res.status(500).send('Authentication failed');
+    res.status(500).send(
+      'Authentication failed'
+    );
 
   }
 
@@ -154,7 +157,8 @@ app.get('/auth/callback', async (req, res) => {
 
 app.get('/auth/status', (req, res) => {
 
-  const authed = fs.existsSync(TOKEN_PATH);
+  const authed =
+    fs.existsSync(TOKEN_PATH);
 
   res.json({ authed });
 
@@ -454,7 +458,8 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
   try {
 
-    const { message, context } = req.body;
+    const { message, context } =
+      req.body;
 
     if (!process.env.GROQ_API_KEY) {
 
@@ -473,40 +478,47 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
     try {
 
-      const auth = getAuthedClient();
+      const auth =
+        getAuthedClient();
 
       if (auth) {
 
-        const calendar = google.calendar({
-          version: 'v3',
-          auth
-        });
+        const calendar =
+          google.calendar({
+            version: 'v3',
+            auth
+          });
 
-        const events = await calendar.events.list({
-          calendarId: 'primary',
-          timeMin: new Date().toISOString(),
-          maxResults: 5,
-          singleEvents: true,
-          orderBy: 'startTime'
-        });
+        const events =
+          await calendar.events.list({
+            calendarId: 'primary',
+            timeMin:
+              new Date().toISOString(),
+            maxResults: 5,
+            singleEvents: true,
+            orderBy: 'startTime'
+          });
 
-        const items = events.data.items || [];
+        const items =
+          events.data.items || [];
 
         if (items.length > 0) {
 
           calendarContext =
             '\nUpcoming calendar events:\n';
 
-          items.forEach((event, index) => {
+          items.forEach(
+            (event, index) => {
 
-            calendarContext += `
+              calendarContext += `
 ${index + 1}.
 Title: ${event.summary}
 Time: ${event.start?.dateTime || event.start?.date}
 Location: ${event.location || 'No location'}
 `;
 
-          });
+            }
+          );
 
         } else {
 
@@ -567,7 +579,8 @@ Location: ${event.location || 'No location'}
           words[inIndex + 1]
         ) {
 
-          city = words[inIndex + 1];
+          city =
+            words[inIndex + 1];
 
         }
 
@@ -696,27 +709,30 @@ ${context || 'No additional context available'}
     // GROQ API CALL
     // ─────────────────────────────────────────
 
-    const completion = await groq.chat.completions.create({
-      model: 'llama-3.3-70b-versatile',
+    const completion =
+      await groq.chat.completions.create({
+        model:
+          'llama-3.3-70b-versatile',
 
-      messages: [
-        {
-          role: 'system',
-          content: systemPrompt
-        },
-        {
-          role: 'user',
-          content: message
-        }
-      ],
+        messages: [
+          {
+            role: 'system',
+            content: systemPrompt
+          },
+          {
+            role: 'user',
+            content: message
+          }
+        ],
 
-      max_tokens: 1000,
+        max_tokens: 1000,
 
-      temperature: 0.7
-    });
+        temperature: 0.7
+      });
 
     const aiReply =
-      completion.choices[0]?.message?.content ||
+      completion.choices[0]
+        ?.message?.content ||
       'Systems are temporarily unavailable, sir.';
 
     // ─────────────────────────────────────────
@@ -729,7 +745,8 @@ ${context || 'No additional context available'}
         JSON.parse(aiReply);
 
       if (
-        parsed.action === 'send_email'
+        parsed.action ===
+        'send_email'
       ) {
 
         const auth =
@@ -815,12 +832,20 @@ app.listen(PORT, () => {
     `🌐 http://localhost:${PORT}`
   );
 
-  console.log('📧 Gmail Connected');
+  console.log(
+    '📧 Gmail Connected'
+  );
 
-  console.log('📅 Calendar Connected');
+  console.log(
+    '📅 Calendar Connected'
+  );
 
-  console.log('🌦️ Weather Connected');
+  console.log(
+    '🌦️ Weather Connected'
+  );
 
-  console.log('🧠 Groq AI Connected\n');
+  console.log(
+    '🧠 Groq AI Connected\n'
+  );
 
 });
