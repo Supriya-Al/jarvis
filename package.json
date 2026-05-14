@@ -16,6 +16,7 @@
     "express-session": "^1.17.3",
     "googleapis": "^137.1.0",
     "groq-sdk": "^1.2.0",
+    "node-edge-tts": "^1.2.10",
     "openai": "^6.37.0"
   }
 }
