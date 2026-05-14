@@ -504,7 +504,9 @@ async function callGroq(message, systemPrompt) {
         }
       }
     );
-    return res.data.choices?.[0]?.message?.content || "";
+    const text = res.data.choices?.[0]?.message?.content || "";
+    console.log('[Groq] OK — response length:', text.length);
+    return text;
   } catch (e) {
     const status = e.response?.status;
     const body = e.response?.data;
@@ -593,6 +595,8 @@ function buildClockContextLine() {
 app.post('/api/jarvis/chat', async (req, res) => {
   try {
     const { message, context } = req.body;
+    const preview = String(message || '').slice(0, 120).replace(/\s+/g, ' ');
+    console.log('[jarvis/chat]', new Date().toISOString(), '| chars:', (message || '').length, '| lang:', currentLanguage, '| preview:', preview);
 
     // ── Detect language switch ──
     const langSwitch = detectLanguageSwitch(message);
@@ -691,7 +695,13 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
     let systemPrompt = buildJarvisSystemPrompt(tamilInstruction, liveContext);
 
+    console.log('[jarvis/chat] invoking Groq…');
     let aiReply = await callGroq(message, systemPrompt);
+    console.log(
+      '[jarvis/chat] Groq finished — reply length:',
+      (aiReply || '').length,
+      aiReply === 'AI service error' ? '⚠ AI_SERVICE_ERROR' : ''
+    );
 
     // ── If model still has no data, run Google Search once and ask again ──
     if (
@@ -703,7 +713,9 @@ app.post('/api/jarvis/chat', async (req, res) => {
       if (web) {
         liveContext += web;
         systemPrompt = buildJarvisSystemPrompt(tamilInstruction, liveContext);
+        console.log('[jarvis/chat] fallback web search — invoking Groq again…');
         aiReply = await callGroq(message, systemPrompt);
+        console.log('[jarvis/chat] Groq (2nd) finished — reply length:', (aiReply || '').length);
       }
     }
 
@@ -764,7 +776,8 @@ app.post('/api/jarvis/chat', async (req, res) => {
     res.json({ reply: aiReply, language: currentLanguage });
 
   } catch (err) {
-    console.error(err.message);
+    console.error('[jarvis/chat] FATAL:', err.message);
+    console.error(err.stack);
     res.json({ reply: 'System error, sir.' });
   }
 });
