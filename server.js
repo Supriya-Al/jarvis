@@ -489,7 +489,7 @@ async function callGroq(message, systemPrompt) {
     const res = await axios.post(
       "https://api.groq.com/openai/v1/chat/completions",
       {
-        model: "llama-3.3-70b-versatile",
+        model: "gemma2-9b-it",
         messages: [
           { role: "system", content: systemPrompt },
           { role: "user", content: message }
