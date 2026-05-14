@@ -1,5 +1,5 @@
 require('dotenv').config();
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+
 const express = require('express');
 const session = require('express-session');
 const cors = require('cors');
@@ -20,6 +20,8 @@ console.log('GROQ_API_KEY:', process.env.GROQ_API_KEY ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_ID:', process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_SECRET:', process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_REDIRECT_URI:', process.env.GOOGLE_REDIRECT_URI || 'MISSING');
+console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(system default)');
+console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim() ? 'CONFIGURED' : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID)');
 console.log('===============================\n');
 
 // ─────────────────────────────────────────────
@@ -413,6 +415,72 @@ async function resolveRecipient(auth, nameOrEmail) {
 }
 
 // ─────────────────────────────────────────────
+// GOOGLE CUSTOM SEARCH — live web snippets (Programmable Search Engine)
+// https://programmablesearchengine.google.com/  →  create engine "Search the entire web"
+// Enable "Custom Search API" in Google Cloud → create API key → .env:
+//   GOOGLE_SEARCH_API_KEY=...
+//   GOOGLE_SEARCH_ENGINE_ID=...   (the "cx" value)
+// ─────────────────────────────────────────────
+
+async function googleCustomSearch(query, num = 6) {
+  const key = (process.env.GOOGLE_SEARCH_API_KEY || '').trim();
+  const cx = (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim();
+  if (!key || !cx) return null;
+  const q = String(query || '').trim().slice(0, 240);
+  if (!q) return null;
+  try {
+    const { data } = await axios.get('https://www.googleapis.com/customsearch/v1', {
+      params: { key, cx, q, num: Math.min(Math.max(num, 1), 10) }
+    });
+    const items = data.items || [];
+    if (!items.length) {
+      return '\n\nGOOGLE WEB SEARCH: No indexed results for this query (try rephrasing).';
+    }
+    let block = '\n\nGOOGLE WEB SEARCH RESULTS (live snippets — synthesize carefully; do not invent beyond what is written here):\n';
+    items.forEach((it, i) => {
+      const sn = (it.snippet || '').replace(/\s+/g, ' ').trim();
+      block += `${i + 1}. ${it.title}\n   LINK: ${it.link}\n   ${sn}\n\n`;
+    });
+    return block;
+  } catch (e) {
+    const errMsg = e.response?.data?.error?.message || e.message;
+    console.error('Custom Search error:', errMsg);
+    return `\n\nGOOGLE WEB SEARCH: Request failed — ${errMsg}`;
+  }
+}
+
+function isPersonalGoogleOnlyQuery(message) {
+  const m = message.trim();
+  return /^(read |show |list |open )?my (inbox|emails?|mail)|^summarize my (inbox|emails)|^what'?s? on my calendar|my (calendar|schedule|meetings)\b|^send (an )?email|^compose|latest (from )?my (inbox|mail)/i.test(m);
+}
+
+function shouldPrefetchWebSearch(message) {
+  if (isPersonalGoogleOnlyQuery(message)) return false;
+  const m = message.trim();
+  if (/(search (the )?(web|internet)|google (it|this)|look (that )?up online|web search)/i.test(m)) return true;
+  if (/latest|breaking|headlines?|current events|world news|live update|news today|செய்தி|தற்போதைய|புதிய தகவல்/i.test(m)) return true;
+  if (/current updates?\b|give me (an? )?update|what'?s? new (in|on|with) the world/i.test(m)) return true;
+  if (/weather in|stock price of|who won|election|score (for|between|of)/i.test(m)) return true;
+  if (/\bwhat happened\b.*\b(today|recently|now)\b|\bwhat'?s? going on\b/i.test(m)) return true;
+  return false;
+}
+
+function canUseWebSearch() {
+  return !!((process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim());
+}
+
+function replySuggestsMissingInfo(text) {
+  return /don'?t have|do not have|no(t )?(information|data)|not (in the context|provided|available)|cannot (find|answer|provide)|unable to (find|answer|access)|no access to|not aware of|கிடைக்கவில்லை|தகவல் இல்லை|அறிய முடியவில்லை|வழங்க முடியவில்லை/i.test(text);
+}
+
+function shouldFallbackWebSearch(message, liveContext) {
+  if (!canUseWebSearch()) return false;
+  if (liveContext.includes('GOOGLE WEB SEARCH RESULTS')) return false;
+  if (isPersonalGoogleOnlyQuery(message)) return false;
+  return String(message).trim().length > 2;
+}
+
+// ─────────────────────────────────────────────
 // GROQ AI
 // ─────────────────────────────────────────────
 
@@ -443,6 +511,66 @@ async function callGroq(message, systemPrompt) {
   }
 }
 
+function buildJarvisSystemPrompt(tamilInstruction, liveContext) {
+  return `You are J.A.R.V.I.S., Tony Stark's AI assistant. Be concise, intelligent, and slightly formal.
+
+${tamilInstruction}
+
+DATA RULES:
+- Gmail and Calendar lines in the context are from the user's Google account — never invent messages or events; quote only what appears there.
+- If CURRENT_TIME lines appear at the top, the LOCAL / wall-clock line is the user's actual date and time; the UTC line is reference only — never mix up ISO-Z time with the local line.
+- If GOOGLE WEB SEARCH RESULTS appear, they are live web snippets from Google Search — answer using them, attribute as web/search results, and do not invent facts beyond those snippets. If snippets are insufficient, say so.
+- If the context contains "GOOGLE WEB SEARCH: Request failed" or "API key not valid" or similar, web search did NOT run — say clearly that live search failed (configuration or API key), and do NOT present generic news as if it came from search results.
+
+When the user asks to SEND an email, return ONLY this JSON (no other text):
+{"action":"send_email","to":"NAME OR EMAIL (use name if no email given)","subject":"SUBJECT","body":"BODY","confirmation":"MESSAGE SENT CONFIRMATION"}
+
+IMPORTANT: If the user says a person's name instead of an email address, put the name in "to" — the system will look up their email from Google Contacts, sent history, and received mail automatically.
+
+When the user asks to CREATE a calendar event, return ONLY this JSON (no other text):
+{"action":"create_event","title":"TITLE","start":"ISO_DATE","end":"ISO_DATE","description":"DESC"}
+
+For all other requests, respond in plain text using the context above (personal data + web snippets + time) as appropriate.
+
+CURRENT CONTEXT:
+${liveContext}`;
+}
+
+function buildClockContextLine() {
+  const now = new Date();
+  const tz =
+    (process.env.JARVIS_TIMEZONE || '').trim() ||
+    Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const localLong = new Intl.DateTimeFormat('en-IN', {
+    timeZone: tz,
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: true,
+    timeZoneName: 'long'
+  }).format(now);
+  const local24 = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).format(now);
+  return (
+    `CURRENT_TIME — LOCAL WALL CLOCK (use this for "what time is it" — zone ${tz}):\n` +
+    `  ${localLong}\n` +
+    `  24h form: ${local24.replace(' ', 'T')}\n` +
+    `CURRENT_TIME — UTC (reference only, not the user's wall clock): ${now.toISOString()}\n`
+  );
+}
+
 // ─────────────────────────────────────────────
 // JARVIS CHAT
 // ─────────────────────────────────────────────
@@ -468,7 +596,8 @@ app.post('/api/jarvis/chat', async (req, res) => {
     const isSendEmail    = /send.*email|send.*mail|compose.*email/i.test(message);
     const isCreateEvent  = /create.*event|schedule.*meeting|add.*calendar/i.test(message);
 
-    let liveContext = context || '';
+    const clockLine = buildClockContextLine();
+    let liveContext = clockLine + (context || '');
     const auth = getAuthedClient();
 
     // ── Fetch REAL calendar data ──
@@ -534,31 +663,34 @@ app.post('/api/jarvis/chat', async (req, res) => {
       }
     }
 
+    // ── Live web: prefetch when query clearly needs world/current info ──
+    if (shouldPrefetchWebSearch(message) && canUseWebSearch()) {
+      const web = await googleCustomSearch(message);
+      if (web) liveContext += web;
+    }
+
     // ── System prompt ──
     const tamilInstruction = currentLanguage === 'ta'
       ? 'IMPORTANT: You are currently in Tamil mode. Respond ONLY in Tamil language. Use Tamil script.'
       : 'Respond in English.';
 
-    const systemPrompt = `You are J.A.R.V.I.S., Tony Stark's AI assistant. Be concise, intelligent, and slightly formal.
+    let systemPrompt = buildJarvisSystemPrompt(tamilInstruction, liveContext);
 
-${tamilInstruction}
+    let aiReply = await callGroq(message, systemPrompt);
 
-CRITICAL RULE: NEVER invent, fabricate, or hallucinate calendar events, emails, or any data. ONLY use data explicitly provided in the context below. If no real data is provided, say so clearly.
-
-When the user asks to SEND an email, return ONLY this JSON (no other text):
-{"action":"send_email","to":"NAME OR EMAIL (use name if no email given)","subject":"SUBJECT","body":"BODY","confirmation":"MESSAGE SENT CONFIRMATION"}
-
-IMPORTANT: If the user says a person's name instead of an email address, put the name in "to" — the system will look up their email from Google Contacts, sent history, and received mail automatically.
-
-When the user asks to CREATE a calendar event, return ONLY this JSON (no other text):
-{"action":"create_event","title":"TITLE","start":"ISO_DATE","end":"ISO_DATE","description":"DESC"}
-
-For all other requests, respond naturally in plain text using ONLY the real data provided in the context.
-
-CURRENT CONTEXT:
-${liveContext}`;
-
-    const aiReply = await callGroq(message, systemPrompt);
+    // ── If model still has no data, run Google Search once and ask again ──
+    if (
+      replySuggestsMissingInfo(aiReply) &&
+      shouldFallbackWebSearch(message, liveContext) &&
+      !/^\s*\{[\s\S]*"action"\s*:/.test(aiReply.trim())
+    ) {
+      const web = await googleCustomSearch(message);
+      if (web) {
+        liveContext += web;
+        systemPrompt = buildJarvisSystemPrompt(tamilInstruction, liveContext);
+        aiReply = await callGroq(message, systemPrompt);
+      }
+    }
 
     // ── Handle action JSON responses ──
     try {
