@@ -506,7 +506,22 @@ async function callGroq(message, systemPrompt) {
     );
     return res.data.choices?.[0]?.message?.content || "";
   } catch (e) {
-    console.error("Groq error:", e.response?.data || e.message);
+    const status = e.response?.status;
+    const body = e.response?.data;
+    console.error('--- Groq API error ---');
+    console.error('HTTP:', status, e.response?.statusText || '');
+    console.error(
+      'Response:',
+      body !== undefined && body !== null
+        ? (typeof body === 'string' ? body : JSON.stringify(body, null, 2))
+        : '(no response body)'
+    );
+    console.error('Message:', e.message);
+    if (e.code) console.error('Code:', e.code);
+    if (!(process.env.GROQ_API_KEY || '').trim()) {
+      console.error('Hint: GROQ_API_KEY is missing or empty in environment');
+    }
+    console.error('--- end Groq error ---');
     return "AI service error";
   }
 }
