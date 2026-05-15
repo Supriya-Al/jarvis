@@ -8,7 +8,14 @@ const {
   searchConfigHelp,
   getLastSearchProvider
 } = require('../lib/rfq-search');
-const { fetchPageHtml, isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
+const { isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
+const {
+  cleanSupplierUrl,
+  enrichSuppliersFromProfiles,
+  geminiFindMissingEmails,
+  humanizeSlug,
+  companySlugFromUrl
+} = require('../lib/company-enrich');
 
 const PLATFORMS = [
   { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
@@ -221,15 +228,19 @@ async function searchSuppliers(intent) {
   const suppliers = [];
   for (const it of items) {
     if (!it.link || isPlatformDirectoryUrl(it.link)) continue;
-    const plat = detectPlatformFromLink(it.link);
-    const name = (it.title || it.link).slice(0, 200);
+    const url = cleanSupplierUrl(it.link);
+    const plat = detectPlatformFromLink(url);
+    const slug = companySlugFromUrl(url);
+    let name = (it.title || '').slice(0, 200);
+    if (!name || /^\d{4,}$/.test(name)) name = humanizeSlug(slug) || name;
+    if (/^\d{4,}$/.test(name)) name = humanizeSlug(slug) || `Supplier profile`;
     suppliers.push({
       id: `${plat.id}-${suppliers.length}-${Date.now()}`,
       platform: plat.id,
       platformName: plat.name,
       name,
       company: name,
-      url: it.link,
+      url,
       snippet: it.snippet || '',
       location: null,
       email: null,
@@ -248,43 +259,25 @@ async function searchSuppliers(intent) {
   return suppliers;
 }
 
-async function enrichSupplierDetails(suppliers, limit = 12) {
-  const targets = suppliers.slice(0, limit);
-  await Promise.all(
-    targets.map(async (s) => {
-      const html = await fetchPageHtml(s.url);
-      if (!html) return;
-      const emails = extractEmailsFromHtml(html);
-      s.emailsFound = emails;
-      s.email = emails[0] || null;
-      const phones = extractPhonesFromHtml(html);
-      s.phonesFound = phones;
-      s.phone = phones[0] || null;
-      const titleM = html.match(/<title[^>]*>([^<]{3,220})/i);
-      if (titleM) {
-        const pageTitle = titleM[1].replace(/\s+/g, ' ').trim();
-        const short = pageTitle.split(/[|\-–—]/)[0].trim().slice(0, 120);
-        if (short.length > 3) {
-          if (/suppliers?|search|directory|wholesale/i.test(s.name)) s.name = short;
-          s.company = short;
-        }
-      }
-      if (!s.company) s.company = s.name;
-      const locM = html.match(/(?:location|address|city)[":\s]+([^"<]{4,80})/i);
-      if (locM) s.location = locM[1].replace(/\s+/g, ' ').trim().slice(0, 80);
-    })
-  );
+async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
+  await enrichSuppliersFromProfiles(suppliers, limit);
+  const withEmail = suppliers.filter((s) => s.email).length;
+  if (withEmail < 3 && callGeminiJson) {
+    await geminiFindMissingEmails(suppliers, callGeminiJson);
+  }
   return suppliers;
 }
 
 function scoreSuppliersHeuristic(suppliers, intent) {
   const productWord = String(intent.product || '').split(/\s+/)[0].toLowerCase();
   for (const s of suppliers) {
-    let score = 28;
-    if (s.email) score += 38;
-    if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 18;
+    let score = 20;
+    if (s.email) score += 45;
+    if (s.phone) score += 10;
+    if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 12;
+    if (s.company && !/^\d{4,}$/.test(String(s.company))) score += 8;
     const blob = `${s.name} ${s.snippet}`.toLowerCase();
-    if (productWord && blob.includes(productWord)) score += 12;
+    if (productWord && blob.includes(productWord)) score += 10;
     s.trustScore = Math.min(100, score);
     s.filtered = false;
   }
@@ -336,7 +329,12 @@ async function aiFilterAndScore(suppliers, intent, callGeminiJson) {
 function selectTopN(suppliers, n, requireKeep = true) {
   const pool = suppliers
     .filter((s) => (requireKeep ? !s.filtered : true))
-    .sort((a, b) => (b.trustScore || 0) - (a.trustScore || 0));
+    .sort((a, b) => {
+      const eA = a.email ? 1 : 0;
+      const eB = b.email ? 1 : 0;
+      if (eB !== eA) return eB - eA;
+      return (b.trustScore || 0) - (a.trustScore || 0);
+    });
   return pool.slice(0, n);
 }
 
@@ -478,10 +476,10 @@ function formatSupplierDetailBlock(s, rank, opts = {}) {
   lines.push(`   Company: ${s.company || s.name || '—'}`);
   lines.push(`   Platform: ${s.platformName || '—'}`);
   if (s.location) lines.push(`   Location: ${s.location}`);
-  lines.push(`   Link: ${s.url || '—'}`);
+  lines.push(`   Link: ${cleanSupplierUrl(s.url) || '—'}`);
   const em =
     s.email || (s.emailsFound && s.emailsFound.length ? s.emailsFound.join(', ') : '—');
-  lines.push(`   Email: ${em}`);
+  lines.push(`   Email: ${em}${s.emailSource ? ` (${s.emailSource})` : ''}`);
   if (s.phone) lines.push(`   Phone: ${s.phone}`);
   if (s.moq) lines.push(`   MOQ: ${s.moq}`);
   if (s.priceHint) lines.push(`   Price: ${s.priceHint}`);
@@ -554,7 +552,7 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     console.log('[RFQ] search provider:', searchProvider, '| suppliers:', suppliers.length);
   }
 
-  suppliers = await enrichSupplierDetails(suppliers, 12);
+  suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 10);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
 
   const top10 = selectTopN(suppliers, 10, true);
