@@ -866,6 +866,14 @@ function show(id, btn) {
 }
 
 // ── AUTH CHECK ──
+function setGoogleOffline() {
+  document.getElementById('auth-banner').classList.remove('hidden');
+  document.getElementById('led-gmail').className = 'led a';
+  document.getElementById('led-cal').className = 'led a';
+  document.getElementById('mod-gmail-badge').textContent = 'OFFLINE';
+  document.getElementById('mod-cal-badge').textContent = 'OFFLINE';
+}
+
 async function checkAuth() {
   try {
     const r = await fetch('/auth/status');
@@ -884,8 +892,13 @@ async function checkAuth() {
           cachedEmails = emails;
           emailContext = emails.map(e => `FROM: ${e.from} | SUBJECT: ${e.subject} | UNREAD: ${e.unread} | ${e.snippet}`).join('\n');
           document.getElementById('badge-gmail').textContent = emails.filter(e => e.unread).length || emails.length;
+        } else {
+          setGoogleOffline();
+          toast('Gmail session expired — please AUTHENTICATE again.', 'error');
         }
-      } catch(e) {}
+      } catch(e) {
+        setGoogleOffline();
+      }
       try {
         const cr = await fetch('/api/calendar/upcoming');
         if (cr.ok) {
@@ -895,10 +908,23 @@ async function checkAuth() {
         }
       } catch(e) {}
     } else {
-      document.getElementById('led-gmail').className = 'led a';
-      document.getElementById('led-cal').className = 'led a';
+      setGoogleOffline();
+      if (d.reason === 'no_token_file') {
+        toast('Google not linked yet — click AUTHENTICATE at the top.', 'error');
+      } else if (d.reason === 'expired_or_invalid') {
+        toast('Google session expired — click AUTHENTICATE again.', 'error');
+      }
     }
-  } catch(e) {}
+  } catch(e) {
+    setGoogleOffline();
+  }
+}
+
+function handleNeedsGoogleAuth(d) {
+  if (d && d.needsAuth) {
+    setGoogleOffline();
+    toast('Gmail not connected — click AUTHENTICATE at the top, then retry.', 'error');
+  }
 }
 
 // ── SHARED STATE ──
@@ -1438,6 +1464,7 @@ async function processVoiceQuery(text) {
     const d = await r.json();
     reply = d.reply || 'Systems momentarily offline, sir.';
     replyLang = d.language === 'ta' ? 'ta' : 'en';
+    handleNeedsGoogleAuth(d);
   } catch(e) {
     reply = 'I appear to be experiencing some interference, sir. Please ensure the server is running.';
   }
@@ -1634,6 +1661,7 @@ async function askJarvis(text) {
     });
     const d = await r.json();
     let reply = d.reply || 'Systems momentarily offline, sir.';
+    handleNeedsGoogleAuth(d);
 
     try {
       const jsonMatch = reply.match(/\{[\s\S]*?"action"\s*:\s*"send_email"[\s\S]*?\}/);

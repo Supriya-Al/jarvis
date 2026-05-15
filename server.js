@@ -26,7 +26,9 @@ console.log(
 );
 console.log('GOOGLE_CLIENT_ID:', process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_SECRET:', process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING');
-console.log('GOOGLE_REDIRECT_URI:', process.env.GOOGLE_REDIRECT_URI || 'MISSING');
+console.log('GOOGLE_REDIRECT_URI:', process.env.GOOGLE_REDIRECT_URI || '(auto from RENDER_EXTERNAL_URL or localhost)');
+console.log('GOOGLE_TOKEN_JSON (Render):', (process.env.GOOGLE_TOKEN_JSON || '').trim() ? 'SET' : 'not set');
+console.log('RENDER:', process.env.RENDER ? 'yes — persist Google token via GOOGLE_TOKEN_JSON env' : 'no');
 console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolkata if host is UTC, else system TZ)');
 console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim() ? 'CONFIGURED' : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID)');
 console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
@@ -47,10 +49,94 @@ app.use(session({
 }));
 
 // ─────────────────────────────────────────────
-// TOKEN STORAGE
+// TOKEN STORAGE (local file + Render env / persistent disk)
+// Render: disk is wiped on deploy — set GOOGLE_TOKEN_JSON in Render Environment,
+//   or mount a persistent disk and set GOOGLE_TOKEN_PATH=/data/token.json
 // ─────────────────────────────────────────────
 
-const TOKEN_PATH = path.join(__dirname, 'token.json');
+function resolveTokenPath() {
+  const custom = (process.env.GOOGLE_TOKEN_PATH || '').trim();
+  if (custom) return custom;
+  if (process.env.RENDER && fs.existsSync('/data')) {
+    return '/data/token.json';
+  }
+  return path.join(__dirname, 'token.json');
+}
+
+const TOKEN_PATH = resolveTokenPath();
+let cachedOAuthTokens = null;
+
+function getRedirectUri() {
+  const explicit = (process.env.GOOGLE_REDIRECT_URI || '').trim();
+  if (explicit) return explicit;
+  const renderUrl = (process.env.RENDER_EXTERNAL_URL || process.env.RENDER_URL || '').trim();
+  if (renderUrl) return renderUrl.replace(/\/$/, '') + '/auth/callback';
+  return 'http://localhost:3000/auth/callback';
+}
+
+function parseTokenJson(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  try {
+    return JSON.parse(s);
+  } catch (e) {
+    console.error('[auth] Invalid GOOGLE_TOKEN_JSON:', e.message);
+    return null;
+  }
+}
+
+function readStoredTokens() {
+  if (cachedOAuthTokens) return cachedOAuthTokens;
+
+  const fromEnv = parseTokenJson(process.env.GOOGLE_TOKEN_JSON || '');
+  if (fromEnv?.access_token || fromEnv?.refresh_token) {
+    cachedOAuthTokens = fromEnv;
+    return fromEnv;
+  }
+
+  const refreshOnly = (process.env.GOOGLE_REFRESH_TOKEN || '').trim();
+  if (refreshOnly) {
+    cachedOAuthTokens = { refresh_token: refreshOnly };
+    return cachedOAuthTokens;
+  }
+
+  if (fs.existsSync(TOKEN_PATH)) {
+    try {
+      const t = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
+      cachedOAuthTokens = t;
+      return t;
+    } catch (e) {
+      console.error('[auth] Could not read', TOKEN_PATH, e.message);
+    }
+  }
+  return null;
+}
+
+function persistTokens(tokens) {
+  cachedOAuthTokens = tokens;
+  try {
+    const dir = path.dirname(TOKEN_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens, null, 2), 'utf8');
+    console.log('[auth] Token saved to', TOKEN_PATH);
+  } catch (e) {
+    console.warn('[auth] Could not write token file (ephemeral disk?):', e.message);
+  }
+  if (process.env.RENDER && !process.env.GOOGLE_TOKEN_JSON) {
+    console.warn(
+      '[auth] RENDER: Copy the token JSON from /auth/setup-render (after OAuth) into ' +
+        'Render Environment variable GOOGLE_TOKEN_JSON so auth survives redeploys.'
+    );
+  }
+}
+
+function tokenSourceLabel() {
+  if (process.env.GOOGLE_TOKEN_JSON) return 'env:GOOGLE_TOKEN_JSON';
+  if (process.env.GOOGLE_REFRESH_TOKEN) return 'env:GOOGLE_REFRESH_TOKEN';
+  if (fs.existsSync(TOKEN_PATH)) return 'file:' + TOKEN_PATH;
+  return 'none';
+}
 
 // ─────────────────────────────────────────────
 // GOOGLE SCOPES
@@ -74,7 +160,7 @@ function getOAuthClient() {
   return new google.auth.OAuth2(
     process.env.GOOGLE_CLIENT_ID,
     process.env.GOOGLE_CLIENT_SECRET,
-    process.env.GOOGLE_REDIRECT_URI
+    getRedirectUri()
   );
 }
 
@@ -84,10 +170,54 @@ const oauth2Client = getOAuthClient();
 // AUTH HELPERS
 // ─────────────────────────────────────────────
 
+function isTokenExpired(token) {
+  if (!token?.expiry_date) return false;
+  return Date.now() >= token.expiry_date - 60_000;
+}
+
+/** Load token.json, refresh if expired, persist updated tokens. */
+async function ensureGoogleAuth() {
+  try {
+    const token = readStoredTokens();
+    if (!token) return null;
+
+    oauth2Client.setCredentials(token);
+
+    const needsRefresh =
+      isTokenExpired(token) ||
+      (!token.access_token && token.refresh_token);
+
+    if (needsRefresh && token.refresh_token) {
+      console.log('[auth] Access token expired — refreshing…');
+      const { credentials } = await oauth2Client.refreshAccessToken();
+      const merged = { ...token, ...credentials };
+      oauth2Client.setCredentials(merged);
+      persistTokens(merged);
+      console.log('[auth] Token refreshed OK');
+    } else if (needsRefresh && !token.refresh_token) {
+      console.warn('[auth] Token expired and no refresh_token — re-authenticate via /auth/google');
+      return null;
+    }
+
+    if (!oauth2Client.credentials?.access_token) {
+      console.warn('[auth] No access_token in credentials');
+      return null;
+    }
+
+    return oauth2Client;
+  } catch (e) {
+    console.error('Auth error:', e.message);
+    if (e.response?.data) {
+      console.error('Auth API detail:', JSON.stringify(e.response.data).slice(0, 400));
+    }
+    return null;
+  }
+}
+
 function getAuthedClient() {
   try {
-    if (!fs.existsSync(TOKEN_PATH)) return null;
-    const token = JSON.parse(fs.readFileSync(TOKEN_PATH));
+    const token = readStoredTokens();
+    if (!token?.access_token && !token?.refresh_token) return null;
     oauth2Client.setCredentials(token);
     return oauth2Client;
   } catch (e) {
@@ -96,13 +226,35 @@ function getAuthedClient() {
   }
 }
 
-app.get('/auth/status', (req, res) => {
+function googleAuthRequiredMessage(replyLang) {
+  return replyLang === 'ta'
+    ? 'Google இணைப்பு இல்லை அல்லது காலாவதியானது. மேலே உள்ள AUTHENTICATE பொத்தானை அழுத்தி Gmail அனுமதியை மீண்டும் கொடுக்கவும்.'
+    : 'Google is not connected or your session expired. Click AUTHENTICATE at the top, complete Google sign-in, then try sending again.';
+}
+
+app.get('/auth/status', async (req, res) => {
   try {
-    if (!fs.existsSync(TOKEN_PATH)) return res.json({ authed: false });
-    const token = JSON.parse(fs.readFileSync(TOKEN_PATH));
-    res.json({ authed: !!(token.access_token) });
-  } catch(e) {
-    res.json({ authed: false });
+    const hasStored = !!(readStoredTokens());
+    if (!hasStored) {
+      return res.json({
+        authed: false,
+        reason: 'no_token',
+        tokenSource: tokenSourceLabel(),
+        redirectUri: getRedirectUri(),
+        onRender: !!process.env.RENDER
+      });
+    }
+    const auth = await ensureGoogleAuth();
+    res.json({
+      authed: !!auth,
+      reason: auth ? 'ok' : 'expired_or_invalid',
+      tokenSource: tokenSourceLabel(),
+      tokenPath: TOKEN_PATH,
+      redirectUri: getRedirectUri(),
+      onRender: !!process.env.RENDER
+    });
+  } catch (e) {
+    res.json({ authed: false, reason: 'error', message: e.message });
   }
 });
 
@@ -122,13 +274,43 @@ app.get('/auth/google', (req, res) => {
 app.get('/auth/callback', async (req, res) => {
   try {
     const code = req.query.code;
+    if (!code) {
+      return res.status(400).send('Missing OAuth code. Start again from /auth/google');
+    }
     const { tokens } = await oauth2Client.getToken(code);
     oauth2Client.setCredentials(tokens);
-    fs.writeFileSync(TOKEN_PATH, JSON.stringify(tokens));
-    return res.redirect('/');
+    persistTokens(tokens);
+    console.log('[auth] OAuth complete — source:', tokenSourceLabel());
+
+    if (process.env.RENDER) {
+      const json = JSON.stringify(tokens);
+      const escaped = json.replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+      return res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>JARVIS — Save Google token</title>
+<style>body{font-family:system-ui;background:#0a1520;color:#b8eaf8;padding:24px;max-width:720px;margin:0 auto}
+h1{color:#00d4ff;font-size:1.2rem}textarea{width:100%;height:180px;background:#001828;color:#b8eaf8;border:1px solid #00d4ff44;padding:12px;font-size:11px}
+ol{line-height:1.8}.ok{color:#0f8}a.btn{display:inline-block;margin-top:16px;padding:12px 20px;background:#00d4ff22;border:1px solid #00d4ff;color:#00d4ff;text-decoration:none;border-radius:6px}
+</style></head><body>
+<h1>Google connected on Render</h1>
+<p>Render deletes <code>token.json</code> on every deploy. <strong>Copy the JSON below</strong> into your Render service:</p>
+<ol>
+<li>Render Dashboard → your Web Service → <strong>Environment</strong></li>
+<li>Add variable: <strong>GOOGLE_TOKEN_JSON</strong></li>
+<li>Paste the entire JSON (one line is fine)</li>
+<li>Save → <strong>Manual Deploy</strong> (or wait for redeploy)</li>
+</ol>
+<textarea readonly id="tok">${escaped}</textarea>
+<p><button onclick="navigator.clipboard.writeText(document.getElementById('tok').value)">Copy JSON</button></p>
+<p class="ok">Until you add GOOGLE_TOKEN_JSON, auth works only until the next restart.</p>
+<a class="btn" href="/?authed=1">Continue to J.A.R.V.I.S. →</a>
+</body></html>`);
+    }
+    return res.redirect('/?authed=1');
   } catch (err) {
     console.error('OAuth error:', err.message);
-    return res.status(500).send('OAuth failed');
+    const hint = getRedirectUri();
+    return res.status(500).send(
+      `OAuth failed: ${err.message}\n\nCheck GOOGLE_REDIRECT_URI matches Google Cloud Console exactly:\n${hint}`
+    );
   }
 });
 
@@ -894,7 +1076,7 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
     const clockLine = buildClockContextLine();
     let liveContext = clockLine + (context || '');
-    const auth = getAuthedClient();
+    let auth = await ensureGoogleAuth();
 
     // ── Fetch REAL calendar data ──
     if (isCalendarRead && !isCreateEvent && auth) {
@@ -995,12 +1177,23 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
     // ── Handle action JSON responses ──
     try {
-      const clean = aiReply.replace(/```json/g, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(clean);
+      const jsonStr =
+        aiReply.match(/\{[\s\S]*?"action"\s*:\s*"(?:send_email|create_event)"[\s\S]*?\}/)?.[0] ||
+        aiReply.replace(/```json/g, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(jsonStr);
 
-      if (!auth) return res.json({ reply: 'Google not authenticated, sir.' });
+      if (parsed.action === 'send_email' || parsed.action === 'create_event') {
+        auth = await ensureGoogleAuth();
+        if (!auth) {
+          return res.json({
+            reply: googleAuthRequiredMessage(replyLang),
+            language: replyLang,
+            needsAuth: true
+          });
+        }
+      }
 
-      // ── SEND EMAIL with 3-layer recipient resolution ──
+      // ── SEND EMAIL with recipient resolution ──
       if (parsed.action === 'send_email') {
         const gmail = getGmail(auth);
         const resolved = await resolveRecipient(auth, parsed.to);
@@ -1067,8 +1260,8 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
 app.get('/api/gmail/inbox', async (req, res) => {
   try {
-    const auth = getAuthedClient();
-    if (!auth) return res.status(401).json({ error: 'Not authenticated' });
+    const auth = await ensureGoogleAuth();
+    if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
 
     const gmail = getGmail(auth);
     const listRes = await gmail.users.messages.list({
@@ -1107,8 +1300,8 @@ app.get('/api/gmail/inbox', async (req, res) => {
 
 app.post('/api/gmail/send', async (req, res) => {
   try {
-    const auth = getAuthedClient();
-    if (!auth) return res.status(401).json({ error: 'Not authenticated' });
+    const auth = await ensureGoogleAuth();
+    if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
 
     const { to, subject, body } = req.body;
     if (!to || !subject || !body) return res.status(400).json({ error: 'Missing fields' });
@@ -1132,8 +1325,8 @@ app.post('/api/gmail/send', async (req, res) => {
 
 app.post('/api/jarvis/send-from-chat', async (req, res) => {
   try {
-    const auth = getAuthedClient();
-    if (!auth) return res.status(401).json({ error: 'Not authenticated' });
+    const auth = await ensureGoogleAuth();
+    if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
 
     const { to, subject, body } = req.body;
     const gmail = getGmail(auth);
@@ -1159,8 +1352,8 @@ app.post('/api/jarvis/send-from-chat', async (req, res) => {
 
 app.get('/api/calendar/upcoming', async (req, res) => {
   try {
-    const auth = getAuthedClient();
-    if (!auth) return res.status(401).json({ error: 'Not authenticated' });
+    const auth = await ensureGoogleAuth();
+    if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
 
     const calendar = getCalendar(auth);
     const now = new Date();
@@ -1219,11 +1412,17 @@ app.get('/', (req, res) => {
 const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
+  const tok = readStoredTokens();
   console.log('\n🟢 JARVIS ONLINE');
   console.log(`🌐 Running on http://localhost:${PORT}`);
+  if (process.env.RENDER) console.log('☁️  Render detected — use GOOGLE_TOKEN_JSON env for persistent Google auth');
+  console.log('🔗 OAuth redirect URI:', getRedirectUri());
   console.log('🤖 Gemini AI Ready');
   console.log('📧 Gmail Ready');
   console.log('📅 Calendar Ready');
-  console.log('🔐 OAuth Ready');
+  console.log(
+    '🔐 Google token:',
+    tok ? `OK (${tokenSourceLabel()})` : 'MISSING — open /auth/google and complete sign-in'
+  );
   console.log('🔊 Microsoft Edge TTS Ready (English + Tamil) — FREE');
 });
