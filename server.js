@@ -1,5 +1,7 @@
-// Never let a local .env override Render/platform env (override defaults to false anyway).
-require('dotenv').config({ override: false });
+// Load .env; then fill any empty search/Gemini vars from file (blank OS env vars won't block .env).
+require('dotenv').config({ path: require('path').join(__dirname, '.env'), override: false });
+const { hydrateSearchEnvFromDotenv, getGoogleSearchConfig } = require('./lib/search-env');
+hydrateSearchEnvFromDotenv();
 
 const express = require('express');
 const session = require('express-session');
@@ -52,7 +54,13 @@ console.log('GOOGLE_REDIRECT_URI:', process.env.GOOGLE_REDIRECT_URI || '(auto fr
 console.log('GOOGLE_TOKEN_JSON (Render):', (process.env.GOOGLE_TOKEN_JSON || '').trim() ? 'SET' : 'not set');
 console.log('RENDER:', process.env.RENDER ? 'yes — persist Google token via GOOGLE_TOKEN_JSON env' : 'no');
 console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolkata if host is UTC, else system TZ)');
-console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim() ? 'CONFIGURED' : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID)');
+const searchCfgBoot = getGoogleSearchConfig();
+console.log(
+  'GOOGLE_SEARCH (live web + RFQ):',
+  searchCfgBoot.configured
+    ? `CONFIGURED (key len ${searchCfgBoot.key.length}, cx ${searchCfgBoot.cx.slice(0, 6)}…) — enable Custom Search API in Cloud Console`
+    : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID in .env or Render)'
+);
 console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
 console.log(
   'GEMINI CLOUD STT (voice):',

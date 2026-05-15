@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const nodemailer = require('nodemailer');
+const { getGoogleSearchConfig } = require('../lib/search-env');
 
 const PLATFORMS = [
   { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
@@ -70,10 +71,14 @@ function smtpReady() {
   return !!(c.user && c.pass && c.from);
 }
 
+let lastSearchApiError = null;
+
 async function googleSearchItems(query, num = 8) {
-  const key = (process.env.GOOGLE_SEARCH_API_KEY || '').trim();
-  const cx = (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim();
-  if (!key || !cx) return [];
+  const { key, cx, configured } = getGoogleSearchConfig();
+  if (!configured) {
+    lastSearchApiError = 'GOOGLE_SEARCH_API_KEY or GOOGLE_SEARCH_ENGINE_ID not set in environment / .env';
+    return [];
+  }
   const q = String(query || '').trim().slice(0, 240);
   if (!q) return [];
   try {
@@ -81,15 +86,38 @@ async function googleSearchItems(query, num = 8) {
       params: { key, cx, q, num: Math.min(Math.max(num, 1), 10) },
       timeout: 15000
     });
+    if (data.error) {
+      lastSearchApiError = data.error.message || JSON.stringify(data.error);
+      console.error('[RFQ] Custom Search API error:', lastSearchApiError);
+      return [];
+    }
+    lastSearchApiError = null;
     return (data.items || []).map((it) => ({
       title: it.title || '',
       link: it.link || '',
       snippet: (it.snippet || '').replace(/\s+/g, ' ').trim()
     }));
   } catch (e) {
-    console.error('[RFQ] Custom Search:', e.response?.data?.error?.message || e.message);
+    const msg = e.response?.data?.error?.message || e.message;
+    lastSearchApiError = msg;
+    console.error('[RFQ] Custom Search:', msg);
     return [];
   }
+}
+
+function searchConfigHelp() {
+  if (lastSearchApiError && /does not have the access|PERMISSION_DENIED|access not configured/i.test(lastSearchApiError)) {
+    return (
+      'Enable "Custom Search API" for your Google Cloud project: ' +
+      'https://console.cloud.google.com/apis/library/customsearch.googleapis.com — ' +
+      'use the same project as your GOOGLE_SEARCH_API_KEY. ' +
+      'Also create a Programmable Search Engine (entire web): https://programmablesearchengine.google.com/'
+    );
+  }
+  if (lastSearchApiError && /invalid|API key not valid/i.test(lastSearchApiError)) {
+    return 'GOOGLE_SEARCH_API_KEY is invalid — create a key in Google Cloud with Custom Search API enabled.';
+  }
+  return lastSearchApiError || '';
 }
 
 function extractEmailsFromHtml(html) {
@@ -140,12 +168,26 @@ function buildSearchQueries(intent) {
   const product = intent.product || 'water bottles';
   const brand = intent.brand ? ` ${intent.brand}` : '';
   const regions = (intent.regions || ['India', 'China']).join(' ');
-  const base = `${product}${brand} distributor supplier MOQ`;
-  return PLATFORMS.map((p) => ({
-    platform: p.id,
-    platformName: p.name,
-    query: `site:${p.site} ${base} ${regions} contact email`
-  }));
+  const base = `${product}${brand} distributor supplier wholesale MOQ`;
+  const queries = [];
+  for (const p of PLATFORMS) {
+    queries.push({
+      platform: p.id,
+      platformName: p.name,
+      query: `site:${p.site} ${base} ${regions}`
+    });
+    queries.push({
+      platform: p.id,
+      platformName: p.name,
+      query: `${product}${brand} ${p.name} supplier ${regions} contact`
+    });
+  }
+  queries.push({
+    platform: 'web',
+    platformName: 'Web',
+    query: `${base} ${regions} B2B supplier email`
+  });
+  return queries;
 }
 
 async function parseUserIntent(userMessage, callGeminiJson) {
@@ -181,9 +223,20 @@ async function searchSuppliers(intent) {
   const suppliers = [];
 
   for (const { platform, platformName, query } of queries) {
+    if (suppliers.length >= 30) break;
     const items = await googleSearchItems(query, 8);
     for (const it of items) {
       if (!it.link || seenLinks.has(it.link)) continue;
+      const link = it.link.toLowerCase();
+      if (
+        platform !== 'web' &&
+        !/indiamart|alibaba|made-in-china|tradeindia|exportersindia|dir\.indiamart/i.test(link)
+      ) {
+        continue;
+      }
+      if (platform === 'web' && !/indiamart|alibaba|made-in-china|tradeindia|supplier|distribut|wholesale|b2b/i.test(link)) {
+        continue;
+      }
       seenLinks.add(it.link);
       suppliers.push({
         id: `${platform}-${suppliers.length}-${Date.now()}`,
@@ -203,6 +256,7 @@ async function searchSuppliers(intent) {
         filterReason: null
       });
     }
+    await new Promise((r) => setTimeout(r, 350));
   }
   return suppliers;
 }
@@ -411,7 +465,7 @@ function isRfqIntent(text) {
 function formatRfqSummary(campaign, sendResult) {
   const i = campaign.intent || {};
   const lines = [];
-  lines.push('Supplier sourcing complete, sir. No further input needed.');
+  lines.push('Supplier sourcing complete, sir. Full pipeline ran from your single request — no further prompts needed.');
   lines.push('');
   lines.push(`Product: ${i.product || '—'}${i.brand ? ` (${i.brand})` : ''}`);
   lines.push(`Quantity: ${i.quantity != null ? `${i.quantity} ${i.quantityUnit || 'units'}` : '—'}`);
@@ -452,14 +506,17 @@ function formatRfqSummary(campaign, sendResult) {
 async function runRfqPipeline(userMessage, callGeminiJson) {
   const warnings = [];
   if (!getGeminiApiKeyFromEnv()) warnings.push('GEMINI_API_KEY missing — AI steps may fail.');
-  if (!(process.env.GOOGLE_SEARCH_API_KEY || '').trim()) {
-    warnings.push('GOOGLE_SEARCH_API_KEY missing — platform search disabled.');
+  const searchCfg = getGoogleSearchConfig();
+  if (!searchCfg.configured) {
+    warnings.push('GOOGLE_SEARCH_API_KEY or GOOGLE_SEARCH_ENGINE_ID missing — add both to .env or Render Environment.');
   }
 
   const intent = await parseUserIntent(userMessage, callGeminiJson);
   let suppliers = await searchSuppliers(intent);
   if (!suppliers.length) {
-    warnings.push('No search results. Check Google Custom Search API keys.');
+    const help = searchConfigHelp();
+    if (help) warnings.push(help);
+    else warnings.push('No supplier listings returned from Google Custom Search — check API key and Search Engine ID (cx).');
   }
 
   suppliers = await enrichSuppliersWithEmails(suppliers, 18);

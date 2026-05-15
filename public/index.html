@@ -2218,13 +2218,7 @@ async function sendChat() {
 }
 
 function appendRfqDetailsToBubble(el, rfq) {
-  if (!rfq || !el) return;
-  const bub = el.querySelector('.msg-bub');
-  if (!bub) return;
-  const link = document.createElement('div');
-  link.style.marginTop = '10px';
-  link.innerHTML = '<a href="/rfq" style="color:var(--c)">Open RFQ dashboard →</a>';
-  bub.appendChild(link);
+  /* RFQ results stay in chat — no dashboard redirect */
 }
 
 async function askJarvis(text) {

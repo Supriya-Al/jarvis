@@ -43,10 +43,7 @@ function registerRfqRoutes(app, { callGemini }) {
     res.json({
       smtpConfigured: smtpReady(),
       smtpUser: smtp.user ? smtp.user.replace(/(.{2}).+(@.+)/, '$1***$2') : null,
-      searchConfigured: !!(
-        (process.env.GOOGLE_SEARCH_API_KEY || '').trim() &&
-        (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim()
-      ),
+      searchConfigured: require('../lib/search-env').getGoogleSearchConfig().configured,
       geminiConfigured: !!(process.env.GEMINI_API_KEY || '').trim()
     });
   });
