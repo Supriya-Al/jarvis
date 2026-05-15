@@ -20,11 +20,13 @@ const {
   enrichSuppliersFromProfiles,
   humanizeSlug,
   companySlugFromUrl,
-  isWeakCompanyName
+  isWeakCompanyName,
+  isNumericCompanySlug
 } = require('../lib/company-enrich');
 const {
   geminiDiscoverSuppliersWithContacts,
   geminiDiscoverSuppliersFast,
+  geminiEnrichWeakSuppliers,
   huntMissingEmails,
   mergeSupplierLists
 } = require('../lib/gemini-suppliers');
@@ -283,7 +285,20 @@ async function searchSuppliersFromWeb(intent) {
       filterReason: null
     });
   }
-  return suppliers.filter((s) => isRelevantSupplier(s, intent));
+  const relevant = suppliers.filter((s) => isRelevantSupplier(s, intent));
+  relevant.sort((a, b) => supplierSortRank(b) - supplierSortRank(a));
+  return relevant;
+}
+
+function supplierSortRank(s) {
+  let score = 0;
+  if (!isWeakCompanyName(s.company || s.name)) score += 20;
+  if (/alibaba|made-in-china/i.test(s.url || '')) score += 8;
+  const slug = companySlugFromUrl(s.url || '');
+  if (isNumericCompanySlug(slug)) score -= 15;
+  if (/^Supplier\s*\(\s*\d+\s*\)$/i.test(s.company || '')) score -= 20;
+  if (s.email) score += 25;
+  return score;
 }
 
 async function searchSuppliers(intent) {
@@ -312,8 +327,11 @@ async function searchSuppliers(intent) {
 }
 
 async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
-  const profileLimit = rfqFastMode() ? 5 : limit;
+  const profileLimit = rfqFastMode() ? 10 : limit;
   await enrichSuppliersFromProfiles(suppliers, profileLimit);
+  if (getGeminiApiKeyFromEnv()) {
+    await geminiEnrichWeakSuppliers(suppliers, rfqFastMode() ? 8 : 10);
+  }
   if (rfqFastMode()) return suppliers;
   const withEmail = suppliers.filter((s) => s.email).length;
   if (withEmail < 4) {
