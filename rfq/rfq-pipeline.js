@@ -8,7 +8,12 @@ const {
   searchConfigHelp,
   getLastSearchProvider
 } = require('../lib/rfq-search');
-const { isRelevantSupplier, isJunkSupplierTitle } = require('../lib/rfq-relevance');
+const {
+  isRelevantSupplier,
+  isJunkSupplierTitle,
+  shouldFilterSupplier,
+  productSearchTerms
+} = require('../lib/rfq-relevance');
 const { isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
 const {
   cleanSupplierUrl,
@@ -19,6 +24,7 @@ const {
 } = require('../lib/company-enrich');
 const {
   geminiDiscoverSuppliersWithContacts,
+  geminiDiscoverSuppliersFast,
   huntMissingEmails,
   mergeSupplierLists
 } = require('../lib/gemini-suppliers');
@@ -184,7 +190,7 @@ function parseIntentFallback(userMessage) {
     t.match(/\b(\d+)\s*dollars?\b/i);
   let product = 'water bottles';
   if (/\bpet\s*bottle/i.test(t)) product = 'PET bottles';
-  else if (/\bbottle/i.test(t)) product = 'water bottles';
+  else if (/\b(?:w)?ater\s*bottle/i.test(t) || /\bbottle/i.test(t)) product = 'water bottles';
   return {
     product,
     brand: null,
@@ -282,10 +288,14 @@ async function searchSuppliersFromWeb(intent) {
 
 async function searchSuppliers(intent) {
   let geminiList = [];
-  if (!rfqFastMode() && getGeminiApiKeyFromEnv()) {
-    geminiList = await geminiDiscoverSuppliersWithContacts(intent);
+  if (getGeminiApiKeyFromEnv()) {
+    if (rfqFastMode()) {
+      geminiList = await geminiDiscoverSuppliersFast(intent);
+    } else {
+      geminiList = await geminiDiscoverSuppliersWithContacts(intent);
+    }
     if (geminiList.length) {
-      console.log('[RFQ] Gemini contact discovery:', geminiList.length, 'suppliers');
+      console.log('[RFQ] Gemini supplier discovery:', geminiList.length, 'suppliers');
     }
   }
 
@@ -313,7 +323,6 @@ async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
 }
 
 function scoreSuppliersHeuristic(suppliers, intent) {
-  const { productSearchTerms } = require('../lib/rfq-relevance');
   const terms = productSearchTerms(intent);
   for (const s of suppliers) {
     let score = 20;
@@ -323,10 +332,10 @@ function scoreSuppliersHeuristic(suppliers, intent) {
     if (s.company && !/^\d{4,}$/.test(String(s.company))) score += 8;
     const blob = `${s.name} ${s.snippet} ${s.url}`.toLowerCase();
     if (terms.some((t) => blob.includes(t))) score += 18;
+    if (isRelevantSupplier(s, intent)) score += 10;
     if (/tradeindia/i.test(s.url || '')) score -= 25;
     s.trustScore = Math.min(100, Math.max(0, score));
-    s.filtered = !isRelevantSupplier(s, intent);
-    if (isJunkSupplierTitle(s.company || s.name)) s.filtered = true;
+    s.filtered = shouldFilterSupplier(s, intent);
   }
   return suppliers;
 }
@@ -577,7 +586,10 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
   suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 10);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
 
-  const top10 = selectTopN(suppliers, 10, true);
+  let top10 = selectTopN(suppliers, 10, true);
+  if (!top10.length && suppliers.length) {
+    top10 = selectTopN(suppliers, 10, false);
+  }
   const top5 = selectTopN(top10, 5, false);
 
   const campaign = {
