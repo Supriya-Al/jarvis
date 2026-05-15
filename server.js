@@ -20,7 +20,7 @@ console.log('GROQ_API_KEY:', process.env.GROQ_API_KEY ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_ID:', process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_SECRET:', process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_REDIRECT_URI:', process.env.GOOGLE_REDIRECT_URI || 'MISSING');
-console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(system default)');
+console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolkata if host is UTC, else system TZ)');
 console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim() ? 'CONFIGURED' : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID)');
 console.log('===============================\n');
 
@@ -535,7 +535,7 @@ ${tamilInstruction}
 
 DATA RULES:
 - Gmail and Calendar lines in the context are from the user's Google account — never invent messages or events; quote only what appears there.
-- If CURRENT_TIME lines appear at the top, the LOCAL / wall-clock line is the user's actual date and time; the UTC line is reference only — never mix up ISO-Z time with the local line.
+- If CURRENT_TIME lines appear at the top, the LOCAL / wall-clock block (with its stated zone, e.g. Asia/Kolkata) is the user's date and time — quote that block exactly. The UTC line is reference only — never answer "current time" using the UTC line alone.
 - If GOOGLE WEB SEARCH RESULTS appear, they are live web snippets from Google Search — answer using them, attribute as web/search results, and do not invent facts beyond those snippets. If snippets are insufficient, say so.
 - If the context contains "GOOGLE WEB SEARCH: Request failed" or "API key not valid" or similar, web search did NOT run — say clearly that live search failed (configuration or API key), and do NOT present generic news as if it came from search results.
 
@@ -555,9 +555,13 @@ ${liveContext}`;
 
 function buildClockContextLine() {
   const now = new Date();
-  const tz =
-    (process.env.JARVIS_TIMEZONE || '').trim() ||
-    Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const sysTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const explicit = (process.env.JARVIS_TIMEZONE || '').trim();
+  // Render / many clouds run Node with TZ=UTC — that is NOT the user's wall clock.
+  const isGenericUtc =
+    !explicit &&
+    (sysTz === 'UTC' || sysTz === 'Etc/UTC' || sysTz === 'GMT' || sysTz === 'Etc/GMT');
+  const tz = explicit || (isGenericUtc ? 'Asia/Kolkata' : sysTz);
   const localLong = new Intl.DateTimeFormat('en-IN', {
     timeZone: tz,
     weekday: 'long',
@@ -580,8 +584,12 @@ function buildClockContextLine() {
     second: '2-digit',
     hour12: false
   }).format(now);
+  const note =
+    isGenericUtc && !explicit
+      ? '\n(NOTE: Host reports UTC; wall clock above uses Asia/Kolkata. Set JARVIS_TIMEZONE in env for another region.)\n'
+      : '';
   return (
-    `CURRENT_TIME — LOCAL WALL CLOCK (use this for "what time is it" — zone ${tz}):\n` +
+    `CURRENT_TIME — LOCAL WALL CLOCK (use this for "what time is it" — zone ${tz}):${note}` +
     `  ${localLong}\n` +
     `  24h form: ${local24.replace(' ', 'T')}\n` +
     `CURRENT_TIME — UTC (reference only, not the user's wall clock): ${now.toISOString()}\n`
