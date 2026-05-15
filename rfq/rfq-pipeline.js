@@ -108,10 +108,10 @@ async function googleSearchItems(query, num = 8) {
 function searchConfigHelp() {
   if (lastSearchApiError && /does not have the access|PERMISSION_DENIED|access not configured/i.test(lastSearchApiError)) {
     return (
-      'Enable "Custom Search API" for your Google Cloud project: ' +
-      'https://console.cloud.google.com/apis/library/customsearch.googleapis.com — ' +
-      'use the same project as your GOOGLE_SEARCH_API_KEY. ' +
-      'Also create a Programmable Search Engine (entire web): https://programmablesearchengine.google.com/'
+      'Your GOOGLE_SEARCH_API_KEY is from a DIFFERENT Google Cloud project than where you enabled Custom Search API. ' +
+      'Fix: open project "jarvis" (cellular-ratio-496310-u8) → APIs & Services → Credentials → Create API key → ' +
+      'paste into GOOGLE_SEARCH_API_KEY in .env and Render, then redeploy. ' +
+      'Keep GOOGLE_SEARCH_ENGINE_ID from https://programmablesearchengine.google.com/ (search entire web).'
     );
   }
   if (lastSearchApiError && /invalid|API key not valid/i.test(lastSearchApiError)) {

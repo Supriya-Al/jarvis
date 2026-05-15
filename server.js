@@ -74,6 +74,35 @@ console.log(
     : 'OFF — set RFQ_SMTP_USER + RFQ_SMTP_PASS (Gmail App Password)'
 );
 console.log('RFQ UI: /rfq');
+if (searchCfgBoot.configured) {
+  axios
+    .get('https://www.googleapis.com/customsearch/v1', {
+      params: {
+        key: searchCfgBoot.key,
+        cx: searchCfgBoot.cx,
+        q: 'test',
+        num: 1
+      },
+      timeout: 12000
+    })
+    .then((r) => {
+      if (r.data?.error) {
+        console.log('⚠️  GOOGLE SEARCH TEST FAILED:', r.data.error.message);
+        console.log(
+          '    → Create API key in the SAME project where Custom Search API is enabled (jarvis), not an old project.'
+        );
+      } else {
+        console.log('✅ Google Custom Search API working');
+      }
+    })
+    .catch((e) => {
+      const msg = e.response?.data?.error?.message || e.message;
+      console.log('⚠️  GOOGLE SEARCH TEST FAILED:', msg);
+      console.log(
+        '    → Create API key in project jarvis: https://console.cloud.google.com/apis/credentials?project=cellular-ratio-496310-u8'
+      );
+    });
+}
 console.log('===============================\n');
 
 // ─────────────────────────────────────────────

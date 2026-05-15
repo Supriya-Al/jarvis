@@ -48,6 +48,39 @@ function registerRfqRoutes(app, { callGemini }) {
     });
   });
 
+  app.get('/api/rfq/test-search', async (req, res) => {
+    const axios = require('axios');
+    const { getGoogleSearchConfig } = require('../lib/search-env');
+    const { key, cx, configured } = getGoogleSearchConfig();
+    if (!configured) {
+      return res.json({ ok: false, error: 'GOOGLE_SEARCH_API_KEY or GOOGLE_SEARCH_ENGINE_ID missing' });
+    }
+    try {
+      const { data } = await axios.get('https://www.googleapis.com/customsearch/v1', {
+        params: { key, cx, q: 'water bottle supplier indiamart', num: 2 },
+        timeout: 15000
+      });
+      if (data.error) {
+        return res.json({ ok: false, error: data.error.message, hint: 'API key project must match where Custom Search API is enabled' });
+      }
+      return res.json({
+        ok: true,
+        resultCount: (data.items || []).length,
+        sample: (data.items || []).map((i) => i.title).slice(0, 2)
+      });
+    } catch (e) {
+      const err = e.response?.data?.error;
+      return res.json({
+        ok: false,
+        error: err?.message || e.message,
+        hint:
+          err?.status === 'PERMISSION_DENIED'
+            ? 'Create a NEW API key in the same Cloud project where Custom Search API shows Enabled (jarvis / cellular-ratio-496310-u8)'
+            : undefined
+      });
+    }
+  });
+
   app.post('/api/rfq/detect-intent', (req, res) => {
     const { message } = req.body || {};
     res.json({ isRfq: isRfqIntent(message) });
