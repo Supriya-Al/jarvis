@@ -13,7 +13,8 @@ const {
   isJunkSupplierTitle,
   shouldFilterSupplier,
   productSearchTerms,
-  snippetProductScore
+  snippetProductScore,
+  isWeakBottleListing
 } = require('../lib/rfq-relevance');
 const { isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
 const {
@@ -26,11 +27,17 @@ const {
 } = require('../lib/company-enrich');
 const {
   geminiDiscoverSuppliersWithContacts,
-  geminiDiscoverSuppliersFast,
+  geminiDiscoverSuppliersBalanced,
   geminiEnrichWeakSuppliers,
   huntMissingEmails,
   mergeSupplierLists
 } = require('../lib/gemini-suppliers');
+const {
+  TOP10_PLATFORM_QUOTAS,
+  selectTopByPlatformQuotas,
+  countByPlatform,
+  quotaShortfallWarnings
+} = require('../lib/rfq-platform-quota');
 
 /** Fast RFQ by default — set RFQ_FULL=1 to enable slow Gemini discovery + email hunts. */
 function rfqFastMode() {
@@ -307,7 +314,7 @@ async function searchSuppliers(intent) {
   let geminiList = [];
   if (getGeminiApiKeyFromEnv()) {
     if (rfqFastMode()) {
-      geminiList = await geminiDiscoverSuppliersFast(intent);
+      geminiList = await geminiDiscoverSuppliersBalanced(intent);
     } else {
       geminiList = await geminiDiscoverSuppliersWithContacts(intent);
     }
@@ -329,7 +336,7 @@ async function searchSuppliers(intent) {
 }
 
 async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
-  const profileLimit = rfqFastMode() ? 10 : limit;
+  const profileLimit = rfqFastMode() ? 12 : limit;
   await enrichSuppliersFromProfiles(suppliers, profileLimit);
   if (getGeminiApiKeyFromEnv()) {
     await geminiEnrichWeakSuppliers(suppliers, rfqFastMode() ? 8 : 10);
@@ -366,9 +373,10 @@ async function aiFilterAndScore(suppliers, intent, callGeminiJson) {
   return scoreSuppliersHeuristic(suppliers, intent);
 }
 
-function selectTopN(suppliers, n, requireKeep = true) {
+function selectTopN(suppliers, n, requireKeep = true, intent = null) {
   const pool = suppliers
     .filter((s) => (requireKeep ? !s.filtered : true))
+    .filter((s) => !(intent && isWeakBottleListing(s, intent)))
     .sort((a, b) => {
       const eA = a.email ? 1 : 0;
       const eB = b.email ? 1 : 0;
@@ -551,18 +559,14 @@ function formatRfqSummary(campaign, sendResult) {
   const provider = campaign.searchProvider
     ? ` (via ${campaign.searchProvider.replace(/-/g, ' ')})`
     : '';
-  const platCounts = { indiamart: 0, alibaba: 0, 'made-in-china': 0, other: 0 };
-  for (const s of campaign.top10 || []) {
-    const p = (s.platform || s.platformName || '').toLowerCase();
-    if (p.includes('indiamart')) platCounts.indiamart++;
-    else if (p.includes('alibaba')) platCounts.alibaba++;
-    else if (p.includes('made-in-china') || p.includes('made in china')) platCounts['made-in-china']++;
-    else platCounts.other++;
-  }
+  const platCounts = countByPlatform(campaign.top10 || []);
+  const quotas = campaign.platformQuotas || TOP10_PLATFORM_QUOTAS;
   lines.push(
-    `Platforms searched: Alibaba (${platCounts.alibaba}), Made-in-China (${platCounts['made-in-china']}), IndiaMART (${platCounts.indiamart})${provider} · ${campaign.counts?.discovered || 0} suppliers · ${campaign.counts?.withEmail || 0} with email`
+    `Top 10 mix: IndiaMART (${platCounts.indiamart}/${quotas.indiamart}), Alibaba (${platCounts.alibaba}/${quotas.alibaba}), Made-in-China (${platCounts['made-in-china']}/${quotas['made-in-china']})${provider}`
   );
-  lines.push('Ranked top 10 → selected top 5 for RFQ.');
+  lines.push(
+    `${campaign.counts?.discovered || 0} suppliers discovered · ${campaign.counts?.withEmail || 0} with email · top 5 chosen for RFQ`
+  );
 
   if (sendResult) {
     lines.push(`RFQ emails sent: ${sendResult.sent} · Failed: ${sendResult.failed}`);
@@ -612,19 +616,21 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
   suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 10);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
 
-  let top10 = selectTopN(suppliers, 10, true);
+  let top10 = selectTopByPlatformQuotas(suppliers, TOP10_PLATFORM_QUOTAS, true, intent, isWeakBottleListing);
   if (!top10.length && suppliers.length) {
-    top10 = selectTopN(suppliers, 10, false);
+    top10 = selectTopByPlatformQuotas(suppliers, TOP10_PLATFORM_QUOTAS, false, intent, isWeakBottleListing);
   }
-  const top5 = selectTopN(top10, 5, false);
+  const top5 = selectTopN(top10, 5, false, intent);
+  const quotaWarnings = quotaShortfallWarnings(top10, TOP10_PLATFORM_QUOTAS);
 
   const campaign = {
     id: `rfq-${Date.now()}`,
     createdAt: new Date().toISOString(),
     intent,
     userMessage,
-    warnings,
+    warnings: [...warnings, ...quotaWarnings],
     searchProvider: searchProvider || getLastSearchProvider(),
+    platformQuotas: TOP10_PLATFORM_QUOTAS,
     counts: {
       discovered: suppliers.length,
       withEmail: suppliers.filter((s) => s.email).length,
