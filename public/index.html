@@ -428,6 +428,10 @@ header{
 }
 .vo-line .vlbl{font-size:8px;letter-spacing:2px;color:rgba(0,212,255,0.22);margin-bottom:3px;}
 .vo-line.user .vlbl{text-align:right;}
+.vo-line-body{line-height:1.55;}
+.vo-line-rfq{max-height:none;}
+.vo-rfq-panel{margin-top:8px;display:flex;flex-direction:column;gap:8px;max-height:min(50vh, 420px);overflow-y:auto;-webkit-overflow-scrolling:touch;}
+.vo-scroll .vo-transcript-wrap{flex:1;min-height:0;max-height:none;overflow-y:auto;-webkit-overflow-scrolling:touch;}
 
 /* CONTROLS (in .vo-footer on mobile — full width stack) */
 .vo-controls{display:flex;gap:10px;align-items:stretch;flex-wrap:wrap;justify-content:center;width:100%;}
@@ -1981,16 +1985,101 @@ async function commitVoiceUserText(raw, rawTranscriptOptional) {
 }
 
 // ── VOICE TRANSCRIPT ──
-function addVoiceLine(who, text) {
+function addVoiceLine(who, text, opts) {
+  opts = opts || {};
   const wrap = document.getElementById('vo-transcript');
+  if (!wrap) return;
   const d = document.createElement('div');
-  d.className = 'vo-line ' + who;
-  const maxLen = who === 'jarvis' ? 2400 : 520;
-  const truncated = text.length > maxLen ? text.slice(0, maxLen) + '…' : text;
-  d.innerHTML = `<div class="vlbl">${who === 'user' ? 'STARK' : 'J.A.R.V.I.S.'}</div>${truncated}`;
+  d.className = 'vo-line ' + who + (opts.rfq ? ' vo-line-rfq' : '');
+  const maxLen = opts.rfq ? 12000 : (who === 'jarvis' ? 4000 : 600);
+  const truncated = String(text || '').length > maxLen ? String(text).slice(0, maxLen) + '…' : String(text || '');
+  const body = escRfq(truncated).replace(/\n/g, '<br>');
+  d.innerHTML =
+    '<div class="vlbl">' + (who === 'user' ? 'STARK' : 'J.A.R.V.I.S.') + '</div>' +
+    '<div class="vo-line-body">' + body + '</div>';
   wrap.appendChild(d);
+  const scroll = wrap.closest('.vo-scroll') || wrap;
+  scroll.scrollTop = scroll.scrollHeight;
   wrap.scrollTop = wrap.scrollHeight;
-  while (wrap.children.length > 4) wrap.removeChild(wrap.firstChild);
+  const keep = opts.rfq ? 16 : 8;
+  while (wrap.children.length > keep) wrap.removeChild(wrap.firstChild);
+}
+
+function appendRfqToVoice(rfq, summary) {
+  const wrap = document.getElementById('vo-transcript');
+  if (!wrap || !rfq) return;
+  addVoiceLine('jarvis', summary, { rfq: true });
+  const top10 = rfq.top10 || rfq.top5 || [];
+  if (!top10.length) return;
+  const top5Ids = new Set((rfq.top5 || []).map((x) => x.id));
+  const panel = document.createElement('div');
+  panel.className = 'vo-rfq-panel';
+  top10.forEach((s, i) => {
+    panel.innerHTML += rfqCardHtml(s, i + 1, top5Ids.has(s.id));
+  });
+  wrap.appendChild(panel);
+  const scroll = wrap.closest('.vo-scroll') || wrap;
+  scroll.scrollTop = scroll.scrollHeight;
+}
+
+async function pollRfqJob(jobId, opts) {
+  const el = opts.el;
+  const replyLang = opts.replyLang || 'en';
+  const voiceMode = !!opts.voiceMode;
+  const stages = [
+    'Searching Alibaba…',
+    'Searching Made-in-China…',
+    'Searching IndiaMART…',
+    'Finding supplier emails…',
+    'Ranking top suppliers…'
+  ];
+  let tick = 0;
+  const progressIv = setInterval(() => {
+    const stage = stages[tick % stages.length];
+    if (el && el.querySelector) {
+      el.querySelector('.msg-bub').textContent = rfqProgressMessage() + '\n\n' + stage;
+    }
+    tick++;
+  }, 5000);
+
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const r = await fetch('/api/rfq/job/' + encodeURIComponent(jobId));
+      const d = await r.json();
+      if (d.status === 'done') {
+        clearInterval(progressIv);
+        const reply = d.reply || 'Supplier sourcing complete, sir.';
+        if (el && el.querySelector) {
+          el.querySelector('.msg-bub').textContent = reply;
+          if (d.rfq) appendRfqDetailsToBubble(el, d.rfq);
+        }
+        if (voiceMode) {
+          appendRfqToVoice(d.rfq, reply);
+          const em = (d.rfq && d.rfq.counts && d.rfq.counts.withEmail) || 0;
+          speakReply('Supplier sourcing complete. ' + em + ' suppliers with email. Scroll for details, sir.', replyLang);
+        }
+        document.getElementById('chat-msgs').scrollTop = 99999;
+        setOrbState('idle');
+        return d;
+      }
+      if (d.status === 'error') {
+        clearInterval(progressIv);
+        const err = d.error || 'failed';
+        if (el && el.querySelector) el.querySelector('.msg-bub').textContent = 'RFQ failed: ' + err;
+        if (voiceMode) addVoiceLine('jarvis', 'Supplier sourcing failed: ' + err);
+        setOrbState('idle');
+        return null;
+      }
+    } catch (e) { /* retry */ }
+  }
+  clearInterval(progressIv);
+  if (el && el.querySelector) {
+    el.querySelector('.msg-bub').textContent =
+      'RFQ is taking longer than expected. Tap BACK TO CHAT to see results when ready, sir.';
+  }
+  setOrbState('idle');
+  return null;
 }
 
 // ── PROCESS VOICE QUERY ──
@@ -2050,11 +2139,18 @@ async function processVoiceQuery(text) {
     replyLang = d.language === 'ta' ? 'ta' : 'en';
     handleNeedsGoogleAuth(d);
 
+    if (d.rfqJobId) {
+      el.querySelector('.msg-bub').textContent = reply;
+      addVoiceLine('jarvis', reply, { rfq: true });
+      await pollRfqJob(d.rfqJobId, { el, replyLang, voiceMode: true });
+      return;
+    }
+
     if (d.rfq) {
       el.querySelector('.msg-bub').textContent = reply;
       appendRfqDetailsToBubble(el, d.rfq);
-      addVoiceLine('jarvis', reply.split('\n').slice(0, 6).join('\n'));
-      speakReply('Supplier sourcing complete. RFQ emails sent where addresses were found, sir.', replyLang);
+      appendRfqToVoice(d.rfq, reply);
+      speakReply('Supplier sourcing complete, sir.', replyLang);
       document.getElementById('chat-msgs').scrollTop = 99999;
       return;
     }
@@ -2319,6 +2415,16 @@ async function askJarvis(text) {
     const d = await r.json();
     let reply = d.reply || 'Systems momentarily offline, sir.';
     handleNeedsGoogleAuth(d);
+
+    if (d.rfqJobId) {
+      el.querySelector('.msg-bub').textContent = reply;
+      await pollRfqJob(d.rfqJobId, {
+        el,
+        replyLang: d.language === 'ta' ? 'ta' : 'en',
+        voiceMode: false
+      });
+      return;
+    }
 
     if (d.rfq) {
       el.querySelector('.msg-bub').textContent = reply;

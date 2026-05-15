@@ -77,6 +77,32 @@ function registerRfqRoutes(app, { callGemini }) {
     res.json({ isRfq: isRfqIntent(message) });
   });
 
+  app.get('/api/rfq/job/:id', (req, res) => {
+    const { getRfqJob } = require('./rfq-jobs');
+    const job = getRfqJob(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    if (job.status === 'done' && job.result) {
+      const r = job.result;
+      return res.json({
+        status: 'done',
+        reply: r.summary,
+        rfq: {
+          campaignId: r.campaign.id,
+          intent: r.campaign.intent,
+          top5: r.campaign.top5,
+          top10: r.campaign.top10,
+          counts: r.campaign.counts,
+          sendResult: r.sendResult,
+          warnings: r.campaign.warnings
+        }
+      });
+    }
+    if (job.status === 'error') {
+      return res.json({ status: 'error', error: job.error });
+    }
+    return res.json({ status: 'running', stage: job.stage });
+  });
+
   app.post('/api/rfq/run-auto', async (req, res) => {
     try {
       const { message } = req.body || {};

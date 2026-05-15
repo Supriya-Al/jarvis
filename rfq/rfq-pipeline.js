@@ -193,6 +193,10 @@ function parseIntentFallback(userMessage) {
 }
 
 async function parseUserIntent(userMessage, callGeminiJson) {
+  if (/\b(bottle|water|quantity|budget|\d+)\b/i.test(userMessage)) {
+    const fb = parseIntentFallback(userMessage);
+    if (fb.quantity != null || fb.budgetUsd != null) return fb;
+  }
   const system = `You extract B2B sourcing intent from the user message. Return ONLY valid JSON:
 {
   "product": "short product name",
@@ -316,6 +320,7 @@ function scoreSuppliersHeuristic(suppliers, intent) {
 async function aiFilterAndScore(suppliers, intent, callGeminiJson) {
   if (!suppliers.length) return suppliers;
   if (!getGeminiApiKeyFromEnv()) return scoreSuppliersHeuristic(suppliers, intent);
+  if (suppliers.length <= 14) return scoreSuppliersHeuristic(suppliers, intent);
 
   const batch = suppliers.slice(0, 12).map((s, i) => ({
     i,

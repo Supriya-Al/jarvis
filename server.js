@@ -1272,33 +1272,17 @@ app.post('/api/jarvis/chat', async (req, res) => {
     currentLanguage = replyLang;
     console.log('[jarvis/chat]', new Date().toISOString(), '| chars:', (message || '').length, '| replyLang:', replyLang, '| preview:', preview);
 
-    // ── Supplier RFQ: run full pipeline automatically (no follow-up questions) ──
+    // ── Supplier RFQ: background job (avoids mobile/Render HTTP timeout) ──
     if (isRfqIntent(message)) {
-      console.log('[jarvis/chat] RFQ auto pipeline — no generic chat');
-      try {
-        const result = await runRfqPipelineAuto(message, callGeminiJsonForRfq);
-        return res.json({
-          reply: result.summary,
-          language: replyLang,
-          rfq: {
-            campaignId: result.campaign.id,
-            intent: result.campaign.intent,
-            top5: result.campaign.top5,
-            top10: result.campaign.top10,
-            counts: result.campaign.counts,
-            sendResult: result.sendResult,
-            warnings: result.campaign.warnings
-          }
-        });
-      } catch (e) {
-        console.error('[jarvis/chat] RFQ auto failed:', e.message);
-        return res.json({
-          reply:
-            `Supplier sourcing could not complete: ${e.message}. ` +
-            'Ensure GEMINI_API_KEY is set on Render. For RFQ emails, set RFQ_SMTP_PASS (Gmail App Password). Custom Search API is optional.',
-          language: replyLang
-        });
-      }
+      console.log('[jarvis/chat] RFQ auto pipeline (background job)');
+      const { startRfqJob } = require('./rfq/rfq-jobs');
+      const jobId = startRfqJob(message, () => runRfqPipelineAuto(message, callGeminiJsonForRfq));
+      return res.json({
+        reply:
+          'Supplier sourcing started, sir. Searching Alibaba, Made-in-China, and IndiaMART — extracting emails. This takes about 30–90 seconds.',
+        rfqJobId: jobId,
+        language: replyLang
+      });
     }
 
     // ── Detect intent (English + Tamil cues) ──
