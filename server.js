@@ -1102,7 +1102,7 @@ function extractGeminiText(data) {
   return '';
 }
 
-async function callGemini(message, systemPrompt) {
+async function callGemini(message, systemPrompt, opts = {}) {
   const key = getGeminiApiKey();
   if (!key) {
     console.error('GEMINI_API_KEY is missing or empty in environment');
@@ -1112,17 +1112,21 @@ async function callGemini(message, systemPrompt) {
   const preferred = (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim();
   const models = geminiModelsToTry(preferred);
   const userText = String(message || '');
+  const generationConfig = {
+    temperature: opts.temperature != null ? opts.temperature : 0.7,
+    maxOutputTokens: opts.maxOutputTokens != null ? opts.maxOutputTokens : 1024
+  };
 
   const payload = {
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: 'user', parts: [{ text: userText }] }],
-    generationConfig: { temperature: 0.7, maxOutputTokens: 1024 }
+    generationConfig
   };
 
   const mergedText = `[System instructions]\n${systemPrompt}\n\n[User]\n${userText}`;
   const mergedPayload = {
     contents: [{ role: 'user', parts: [{ text: mergedText }] }],
-    generationConfig: { temperature: 0.7, maxOutputTokens: 1024 }
+    generationConfig
   };
 
   for (let mi = 0; mi < models.length; mi++) {
@@ -1309,7 +1313,7 @@ app.post('/api/jarvis/chat', async (req, res) => {
         return res.json({
           reply:
             `Supplier sourcing could not complete: ${e.message}. ` +
-            'Set GEMINI_API_KEY, GOOGLE_SEARCH_API_KEY, GOOGLE_SEARCH_ENGINE_ID, and RFQ_SMTP_PASS.',
+            'Ensure GEMINI_API_KEY is set on Render. For RFQ emails, set RFQ_SMTP_PASS (Gmail App Password). Custom Search API is optional.',
           language: replyLang
         });
       }
@@ -1719,16 +1723,23 @@ const {
 registerRfqRoutes(app, { callGemini });
 
 async function callGeminiJsonForRfq(userMessage, systemPrompt) {
-  const raw = await callGemini(
-    userMessage,
-    systemPrompt + '\n\nCRITICAL: Reply with ONLY one valid JSON object. No markdown.'
-  );
-  if (raw === 'AI service error') throw new Error('Gemini unavailable — set GEMINI_API_KEY in .env');
+  const jsonHint =
+    systemPrompt + '\n\nCRITICAL: Reply with ONLY one valid minified JSON object. No markdown. No trailing commas.';
+  const geminiOpts = { temperature: 0.15, maxOutputTokens: 2048 };
+
+  let raw = await callGemini(userMessage, jsonHint, geminiOpts);
+  if (raw === 'AI service error') throw new Error('Gemini unavailable — set GEMINI_API_KEY on Render');
   try {
     return parseJsonFromAi(raw);
-  } catch {
-    const retry = await callGemini(userMessage, systemPrompt + '\n\nOutput ONLY minified JSON.');
-    return parseJsonFromAi(retry);
+  } catch (e1) {
+    console.warn('[RFQ] JSON parse retry:', e1.message);
+    raw = await callGemini(
+      userMessage,
+      systemPrompt + '\n\nOutput ONLY minified JSON on one line. Escape quotes inside strings.',
+      geminiOpts
+    );
+    if (raw === 'AI service error') throw new Error('Gemini unavailable — set GEMINI_API_KEY on Render');
+    return parseJsonFromAi(raw);
   }
 }
 

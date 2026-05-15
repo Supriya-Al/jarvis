@@ -3,7 +3,8 @@ const path = require('path');
 const axios = require('axios');
 const nodemailer = require('nodemailer');
 const {
-  searchWebItemsWithPlatformFallback,
+  discoverSuppliersForIntent,
+  detectPlatformFromLink,
   searchConfigHelp,
   getLastSearchProvider
 } = require('../lib/rfq-search');
@@ -92,7 +93,7 @@ function extractEmailsFromHtml(html) {
 async function fetchPageEmails(url) {
   try {
     const res = await axios.get(url, {
-      timeout: 12000,
+      timeout: 6500,
       maxRedirects: 4,
       maxContentLength: 600000,
       headers: {
@@ -109,6 +110,13 @@ async function fetchPageEmails(url) {
   }
 }
 
+function repairJsonText(s) {
+  return String(s || '')
+    .replace(/[\u0000-\u001f]/g, ' ')
+    .replace(/,\s*([\]}])/g, '$1')
+    .replace(/\b(undefined|NaN|Infinity)\b/g, 'null');
+}
+
 function parseJsonFromAi(text) {
   const raw = String(text || '').trim();
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
@@ -116,33 +124,67 @@ function parseJsonFromAi(text) {
   const start = body.indexOf('{');
   const end = body.lastIndexOf('}');
   if (start === -1 || end === -1) throw new Error('No JSON in AI response');
-  return JSON.parse(body.slice(start, end + 1));
+  const slice = body.slice(start, end + 1);
+
+  const tries = [slice, repairJsonText(slice)];
+  for (const candidate of tries) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      /* next */
+    }
+  }
+
+  const supMatch = slice.match(/"suppliers"\s*:\s*(\[[\s\S]*)/);
+  if (supMatch) {
+    let depth = 0;
+    let arrEnd = -1;
+    const arr = supMatch[1];
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i] === '[') depth++;
+      else if (arr[i] === ']') {
+        depth--;
+        if (depth === 0) {
+          arrEnd = i;
+          break;
+        }
+      }
+    }
+    if (arrEnd > 0) {
+      try {
+        const suppliers = JSON.parse(repairJsonText(arr.slice(0, arrEnd + 1)));
+        return { suppliers };
+      } catch {
+        /* fall through */
+      }
+    }
+  }
+
+  throw new Error('Invalid JSON from AI — try again');
 }
 
-function buildSearchQueries(intent) {
-  const product = intent.product || 'water bottles';
-  const brand = intent.brand ? ` ${intent.brand}` : '';
-  const regions = (intent.regions || ['India', 'China']).join(' ');
-  const base = `${product}${brand} distributor supplier wholesale MOQ`;
-  const queries = [];
-  for (const p of PLATFORMS) {
-    queries.push({
-      platform: p.id,
-      platformName: p.name,
-      query: `site:${p.site} ${base} ${regions}`
-    });
-    queries.push({
-      platform: p.id,
-      platformName: p.name,
-      query: `${product}${brand} ${p.name} supplier ${regions} contact`
-    });
-  }
-  queries.push({
-    platform: 'web',
-    platformName: 'Web',
-    query: `${base} ${regions} B2B supplier email`
-  });
-  return queries;
+function parseIntentFallback(userMessage) {
+  const t = String(userMessage || '');
+  const qtyM =
+    t.match(/\bquantity\s+(?:is\s+)?(\d+)/i) ||
+    t.match(/\b(\d+)\s*(?:units?|pieces?|pcs|bottles?)\b/i);
+  const budgetM =
+    t.match(/\bbudget\s+(?:is\s+)?\$?\s*(\d+)/i) ||
+    t.match(/\b(\d+)\s*dollars?\b/i);
+  let product = 'water bottles';
+  if (/\bpet\s*bottle/i.test(t)) product = 'PET bottles';
+  else if (/\bbottle/i.test(t)) product = 'water bottles';
+  return {
+    product,
+    brand: null,
+    quantity: qtyM ? Number(qtyM[1]) : null,
+    quantityUnit: /\bbottles?\b/i.test(t) ? 'bottles' : 'units',
+    budgetUsd: budgetM ? Number(budgetM[1]) : null,
+    budgetInr: null,
+    regions: ['India', 'China'],
+    notes: '',
+    rawMessage: userMessage
+  };
 }
 
 async function parseUserIntent(userMessage, callGeminiJson) {
@@ -158,123 +200,117 @@ async function parseUserIntent(userMessage, callGeminiJson) {
   "notes": "any extra requirements"
 }
 Parse typos (e.g. aquanity -> quantity context, bidget -> budget).`;
-  const data = await callGeminiJson(userMessage, system);
-  return {
-    product: data.product || 'water bottles',
-    brand: data.brand || null,
-    quantity: data.quantity ?? null,
-    quantityUnit: data.quantityUnit || 'units',
-    budgetUsd: data.budgetUsd ?? null,
-    budgetInr: data.budgetInr ?? null,
-    regions: Array.isArray(data.regions) && data.regions.length ? data.regions : ['India', 'China'],
-    notes: data.notes || '',
-    rawMessage: userMessage
-  };
+  try {
+    if (!getGeminiApiKeyFromEnv()) return parseIntentFallback(userMessage);
+    const data = await Promise.race([
+      callGeminiJson(userMessage, system),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('intent timeout')), 18000))
+    ]);
+    return {
+      product: data.product || 'water bottles',
+      brand: data.brand || null,
+      quantity: data.quantity ?? null,
+      quantityUnit: data.quantityUnit || 'units',
+      budgetUsd: data.budgetUsd ?? null,
+      budgetInr: data.budgetInr ?? null,
+      regions: Array.isArray(data.regions) && data.regions.length ? data.regions : ['India', 'China'],
+      notes: data.notes || '',
+      rawMessage: userMessage
+    };
+  } catch (e) {
+    console.warn('[RFQ] intent parse fallback:', e.message);
+    return parseIntentFallback(userMessage);
+  }
 }
 
 async function searchSuppliers(intent) {
-  const queries = buildSearchQueries(intent);
-  const seenLinks = new Set();
-  const suppliers = [];
+  const items = await discoverSuppliersForIntent(intent);
+  return items.map((it, idx) => {
+    const plat = detectPlatformFromLink(it.link);
+    return {
+      id: `${plat.id}-${idx}-${Date.now()}`,
+      platform: plat.id,
+      platformName: plat.name,
+      name: (it.title || it.link).slice(0, 200),
+      url: it.link,
+      snippet: it.snippet || '',
+      email: null,
+      emailsFound: [],
+      moq: null,
+      priceHint: null,
+      rating: null,
+      responseRate: null,
+      trustScore: null,
+      filtered: false,
+      filterReason: null
+    };
+  });
+}
 
-  for (const { platform, platformName, query } of queries) {
-    if (suppliers.length >= 30) break;
-    const items = await searchWebItemsWithPlatformFallback(query, intent, 8);
-    for (const it of items) {
-      if (!it.link || seenLinks.has(it.link)) continue;
-      const link = it.link.toLowerCase();
-      if (
-        platform !== 'web' &&
-        !/indiamart|alibaba|made-in-china|tradeindia|exportersindia|dir\.indiamart/i.test(link)
-      ) {
-        continue;
-      }
-      if (platform === 'web' && !/indiamart|alibaba|made-in-china|tradeindia|supplier|distribut|wholesale|b2b/i.test(link)) {
-        continue;
-      }
-      seenLinks.add(it.link);
-      suppliers.push({
-        id: `${platform}-${suppliers.length}-${Date.now()}`,
-        platform,
-        platformName,
-        name: it.title.slice(0, 200),
-        url: it.link,
-        snippet: it.snippet,
-        email: null,
-        emailsFound: [],
-        moq: null,
-        priceHint: null,
-        rating: null,
-        responseRate: null,
-        trustScore: null,
-        filtered: false,
-        filterReason: null
-      });
-    }
-    await new Promise((r) => setTimeout(r, 350));
-  }
+async function enrichSuppliersWithEmails(suppliers, limit = 8) {
+  const targets = suppliers.slice(0, limit);
+  await Promise.all(
+    targets.map(async (s) => {
+      const emails = await fetchPageEmails(s.url);
+      s.emailsFound = emails;
+      s.email = emails[0] || null;
+    })
+  );
   return suppliers;
 }
 
-async function enrichSuppliersWithEmails(suppliers, limit = 20) {
-  let fetched = 0;
+function scoreSuppliersHeuristic(suppliers, intent) {
+  const productWord = String(intent.product || '').split(/\s+/)[0].toLowerCase();
   for (const s of suppliers) {
-    if (fetched >= limit) break;
-    const emails = await fetchPageEmails(s.url);
-    s.emailsFound = emails;
-    s.email = emails[0] || null;
-    if (emails.length) fetched++;
-    await new Promise((r) => setTimeout(r, 400));
+    let score = 28;
+    if (s.email) score += 38;
+    if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 18;
+    const blob = `${s.name} ${s.snippet}`.toLowerCase();
+    if (productWord && blob.includes(productWord)) score += 12;
+    s.trustScore = Math.min(100, score);
+    s.filtered = false;
   }
   return suppliers;
 }
 
 async function aiFilterAndScore(suppliers, intent, callGeminiJson) {
-  const batch = suppliers.slice(0, 35).map((s, i) => ({
+  if (!suppliers.length) return suppliers;
+  if (!getGeminiApiKeyFromEnv()) return scoreSuppliersHeuristic(suppliers, intent);
+
+  const batch = suppliers.slice(0, 12).map((s, i) => ({
     i,
-    name: s.name,
+    name: String(s.name || '').slice(0, 70),
     platform: s.platformName,
-    url: s.url,
-    snippet: s.snippet,
-    email: s.email,
     hasEmail: !!s.email
   }));
 
-  const system = `You score B2B suppliers for a sourcing campaign. Return ONLY JSON:
-{
-  "suppliers": [
-    {
-      "i": 0,
-      "trustScore": 0-100,
-      "keep": true,
-      "filterReason": "short reason if keep=false",
-      "moq": "text or null",
-      "priceHint": "text or null",
-      "rating": "text or null",
-      "responseRate": "text or null"
-    }
-  ]
-}
-Mark keep=false for obvious spam, unrelated retail, or fake listings. Prefer suppliers with contact emails. Product: ${intent.product}; qty: ${intent.quantity || 'unspecified'}; budget USD ${intent.budgetUsd || 'n/a'} INR ${intent.budgetInr || 'n/a'}.`;
+  const system =
+    `Return ONLY minified JSON: {"suppliers":[{"i":0,"trustScore":75,"keep":true,"filterReason":null,"moq":null,"priceHint":null,"rating":null,"responseRate":null}]}. ` +
+    `Score ALL ${batch.length} suppliers (i=0..${batch.length - 1}). trustScore 0-100. keep=false only for spam/unrelated retail. ` +
+    `Product: ${intent.product}; qty: ${intent.quantity ?? 'n/a'}; budget USD: ${intent.budgetUsd ?? 'n/a'}.`;
 
-  const data = await callGeminiJson(JSON.stringify({ intent, suppliers: batch }), system);
-  const scores = data.suppliers || [];
-  for (const row of scores) {
-    const s = suppliers[row.i];
-    if (!s) continue;
-    s.trustScore = Number(row.trustScore) || 0;
-    s.filtered = row.keep === false;
-    s.filterReason = row.filterReason || null;
-    s.moq = row.moq || s.moq;
-    s.priceHint = row.priceHint || s.priceHint;
-    s.rating = row.rating || s.rating;
-    s.responseRate = row.responseRate || s.responseRate;
+  try {
+    const data = await callGeminiJson(JSON.stringify(batch), system);
+    const scores = data.suppliers || [];
+    for (const row of scores) {
+      const s = suppliers[row.i];
+      if (!s) continue;
+      s.trustScore = Number(row.trustScore) || 0;
+      s.filtered = row.keep === false;
+      s.filterReason = row.filterReason || null;
+      s.moq = row.moq || s.moq;
+      s.priceHint = row.priceHint || s.priceHint;
+      s.rating = row.rating || s.rating;
+      s.responseRate = row.responseRate || s.responseRate;
+    }
+  } catch (e) {
+    console.warn('[RFQ] AI filter fallback:', e.message);
+    return scoreSuppliersHeuristic(suppliers, intent);
   }
+
   for (const s of suppliers) {
     if (s.trustScore == null) s.trustScore = s.email ? 45 : 25;
-    if (!s.email) {
-      s.trustScore = Math.min(s.trustScore, 40);
-    }
+    if (!s.email) s.trustScore = Math.min(s.trustScore, 40);
   }
   return suppliers;
 }
@@ -356,7 +392,7 @@ async function sendRfqViaSmtp(suppliers, intent) {
         messageId: info.messageId
       });
       s.rfqSentAt = new Date().toISOString();
-      await new Promise((r) => setTimeout(r, 1200));
+      await new Promise((r) => setTimeout(r, 500));
     } catch (e) {
       results.push({
         supplierId: s.id,
@@ -478,7 +514,7 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     console.log('[RFQ] search provider:', searchProvider, '| suppliers:', suppliers.length);
   }
 
-  suppliers = await enrichSuppliersWithEmails(suppliers, 18);
+  suppliers = await enrichSuppliersWithEmails(suppliers, 8);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
 
   const top10 = selectTopN(suppliers, 10, true);
