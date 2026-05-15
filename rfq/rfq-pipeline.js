@@ -8,6 +8,7 @@ const {
   searchConfigHelp,
   getLastSearchProvider
 } = require('../lib/rfq-search');
+const { isRelevantSupplier, isJunkSupplierTitle } = require('../lib/rfq-relevance');
 const { isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
 const {
   cleanSupplierUrl,
@@ -247,10 +248,12 @@ async function searchSuppliersFromWeb(intent) {
     const plat = detectPlatformFromLink(url);
     const slug = companySlugFromUrl(url);
     let name = (it.title || '').slice(0, 200);
+    if (isJunkSupplierTitle(name)) name = humanizeSlug(slug) || '';
     if (!name || /^\d{4,}$/.test(name)) name = humanizeSlug(slug) || name;
     if (/^\d{4,}$/.test(name) || /^Supplier \(\d+\)$/i.test(name)) {
       name = humanizeSlug(slug) || (slug ? `Supplier (${slug})` : 'Supplier');
     }
+    if (isJunkSupplierTitle(name)) continue;
     suppliers.push({
       id: `${plat.id}-${suppliers.length}-${Date.now()}`,
       platform: plat.id,
@@ -274,7 +277,7 @@ async function searchSuppliersFromWeb(intent) {
       filterReason: null
     });
   }
-  return suppliers;
+  return suppliers.filter((s) => isRelevantSupplier(s, intent));
 }
 
 async function searchSuppliers(intent) {
@@ -310,17 +313,20 @@ async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
 }
 
 function scoreSuppliersHeuristic(suppliers, intent) {
-  const productWord = String(intent.product || '').split(/\s+/)[0].toLowerCase();
+  const { productSearchTerms } = require('../lib/rfq-relevance');
+  const terms = productSearchTerms(intent);
   for (const s of suppliers) {
     let score = 20;
     if (s.email) score += 45;
     if (s.phone) score += 10;
-    if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 12;
+    if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 15;
     if (s.company && !/^\d{4,}$/.test(String(s.company))) score += 8;
-    const blob = `${s.name} ${s.snippet}`.toLowerCase();
-    if (productWord && blob.includes(productWord)) score += 10;
-    s.trustScore = Math.min(100, score);
-    s.filtered = false;
+    const blob = `${s.name} ${s.snippet} ${s.url}`.toLowerCase();
+    if (terms.some((t) => blob.includes(t))) score += 18;
+    if (/tradeindia/i.test(s.url || '')) score -= 25;
+    s.trustScore = Math.min(100, Math.max(0, score));
+    s.filtered = !isRelevantSupplier(s, intent);
+    if (isJunkSupplierTitle(s.company || s.name)) s.filtered = true;
   }
   return suppliers;
 }
