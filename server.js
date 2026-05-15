@@ -8,15 +8,13 @@ const axios = require('axios');
 const { google } = require('googleapis');
 const path = require('path');
 const fs = require('fs');
-const os = require('os');
-const Groq = require('groq-sdk');
 const { EdgeTTS } = require('node-edge-tts');
 
 const app = express();
 
-/** Read Groq key from env; strip quotes/whitespace users paste in Render dashboard. */
-function getGroqApiKey() {
-  const raw = process.env.GROQ_API_KEY || process.env.GROQ_KEY || '';
+/** Read Gemini key from env; strip quotes/whitespace users paste in Render dashboard. */
+function getGeminiApiKey() {
+  const raw = process.env.GEMINI_API_KEY || '';
   let k = String(raw).trim();
   if (
     (k.startsWith('"') && k.endsWith('"')) ||
@@ -31,25 +29,22 @@ function getGroqApiKey() {
 // ENV CHECK
 // ─────────────────────────────────────────────
 
-const groqKey = getGroqApiKey();
+const geminiKey = getGeminiApiKey();
 console.log('\n========== ENV CHECK ==========');
-if (groqKey) {
-  console.log(
-    'GROQ_API_KEY: FOUND',
-    `(length ${groqKey.length}, looks like gsk_: ${groqKey.startsWith('gsk_')})`
-  );
+if (geminiKey) {
+  console.log('GEMINI_API_KEY: FOUND', `(length ${geminiKey.length})`);
 } else {
-  const defined = typeof process.env.GROQ_API_KEY === 'string';
+  const defined = typeof process.env.GEMINI_API_KEY === 'string';
   console.log(
-    'GROQ_API_KEY: MISSING',
+    'GEMINI_API_KEY: MISSING',
     defined
-      ? `(variable exists but value is empty — paste key at https://console.groq.com/keys, then Save rebuild and deploy on Render)`
-      : `(not in environment — add GROQ_API_KEY on Render → Environment)`
+      ? '(variable exists but value is empty — paste key at https://aistudio.google.com/apikey, then Save rebuild and deploy on Render)'
+      : '(not in environment — add GEMINI_API_KEY on Render → Environment)'
   );
 }
 console.log(
-  'GROQ_MODEL:',
-  (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim()
+  'GEMINI_MODEL:',
+  (process.env.GEMINI_MODEL || 'gemini-1.5-flash + auto-fallbacks').trim()
 );
 console.log('GOOGLE_CLIENT_ID:', process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_SECRET:', process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING');
@@ -60,8 +55,8 @@ console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolk
 console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim() ? 'CONFIGURED' : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID)');
 console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
 console.log(
-  'GROQ CLOUD STT (Whisper):',
-  groqKey ? 'AVAILABLE — uses same GROQ_API_KEY' : 'OFF — set GROQ_API_KEY'
+  'GEMINI CLOUD STT (voice):',
+  geminiKey ? 'AVAILABLE — uses same GEMINI_API_KEY' : 'OFF — set GEMINI_API_KEY'
 );
 console.log('===============================\n');
 
@@ -400,18 +395,9 @@ function buildReplyLanguageDirective(replyLang) {
 }
 
 // ─────────────────────────────────────────────
-// GROQ CLOUD STT — Whisper (same GROQ_API_KEY as chat)
-// https://console.groq.com/keys
+// GEMINI CLOUD STT (same GEMINI_API_KEY as chat)
+// https://aistudio.google.com/apikey
 // ─────────────────────────────────────────────
-
-let groqClient = null;
-
-function getGroqClient() {
-  const key = getGroqApiKey();
-  if (!key) return null;
-  if (!groqClient) groqClient = new Groq({ apiKey: key });
-  return groqClient;
-}
 
 function normalizeAudioMime(mime) {
   const m = String(mime || '').toLowerCase().split(';')[0].trim();
@@ -422,82 +408,92 @@ function normalizeAudioMime(mime) {
   return 'audio/webm';
 }
 
-function audioExtFromMime(mime) {
-  const m = normalizeAudioMime(mime);
-  if (m.includes('mp4')) return 'mp4';
-  if (m.includes('wav')) return 'wav';
-  if (m.includes('mpeg') || m.includes('mp3')) return 'mp3';
-  if (m.includes('ogg')) return 'ogg';
-  return 'webm';
-}
+const STT_TRANSCRIBE_PROMPT = `You are a speech-to-text engine. Transcribe the audio verbatim.
 
-const STT_WHISPER_PROMPT =
-  'Transcribe verbatim. Email addresses: use @ and dots (e.g. name@gmail.com). English and Tamil.';
+Rules:
+- Output ONLY the transcript text — no labels, quotes, or commentary.
+- English and Tamil: transcribe in the language(s) actually spoken.
+- Email addresses: use name@domain.com (spoken "at" → @, "dot" → .). Keep digits in addresses.
+- Do not invent words. If a fragment is unintelligible, write [unclear].`;
 
-async function transcribeAudioWithGroq(audioBase64, mimeType, langHint) {
-  const groq = getGroqClient();
-  if (!groq) return { error: 'GROQ_API_KEY not configured' };
+async function transcribeAudioWithGemini(audioBase64, mimeType, langHint) {
+  const key = getGeminiApiKey();
+  if (!key) return { error: 'GEMINI_API_KEY not configured' };
 
-  const model = (process.env.GROQ_WHISPER_MODEL || 'whisper-large-v3-turbo').trim();
-  const lang = String(langHint || 'en-IN').trim().toLowerCase();
-  const whisperLang = lang.startsWith('ta') ? 'ta' : lang.startsWith('en') ? 'en' : undefined;
+  const preferred = (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim();
+  const models = geminiModelsToTry(preferred);
+  const mime = normalizeAudioMime(mimeType);
+  const lang = String(langHint || 'en-IN').trim();
+  const userPart = STT_TRANSCRIBE_PROMPT + `\n\nBCP-47 language hint for the speaker: ${lang}`;
 
-  const ext = audioExtFromMime(mimeType);
-  const tmpPath = path.join(os.tmpdir(), `jarvis-stt-${Date.now()}.${ext}`);
+  const payload = {
+    contents: [{
+      role: 'user',
+      parts: [
+        { inlineData: { mimeType: mime, data: audioBase64 } },
+        { text: userPart }
+      ]
+    }],
+    generationConfig: { temperature: 0.15, maxOutputTokens: 1024 }
+  };
 
-  try {
-    fs.writeFileSync(tmpPath, Buffer.from(audioBase64, 'base64'));
+  for (let mi = 0; mi < models.length; mi++) {
+    const model = models[mi];
+    const url =
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}` +
+      ':generateContent?key=' + encodeURIComponent(key);
 
-    const transcription = await groq.audio.transcriptions.create({
-      file: fs.createReadStream(tmpPath),
-      model,
-      language: whisperLang,
-      response_format: 'text',
-      prompt: STT_WHISPER_PROMPT,
-      temperature: 0
-    });
-
-    let text = '';
-    if (typeof transcription === 'string') text = transcription;
-    else if (transcription?.text) text = transcription.text;
-    else text = String(transcription || '');
-
-    text = text.trim().replace(/^```[\w]*\n?/g, '').replace(/\n?```$/g, '').trim();
-    if (!text) return { error: 'Empty transcription' };
-
-    console.log('[Groq STT] OK model=', model, '| chars=', text.length);
-    return { transcript: text, model };
-  } catch (e) {
-    const msg = e?.error?.message || e?.message || String(e);
-    console.error('[Groq STT] failed:', msg);
-    return { error: msg };
-  } finally {
     try {
-      fs.unlinkSync(tmpPath);
-    } catch (err) { /* ignore */ }
+      const res = await axios.post(url, payload, {
+        headers: { 'Content-Type': 'application/json' },
+        validateStatus: () => true
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        return { error: 'Gemini API key invalid or API disabled' };
+      }
+      if (isGeminiModelUnavailable(res)) continue;
+      if (res.status !== 200) {
+        if (mi < models.length - 1) continue;
+        return { error: res.data?.error?.message || `HTTP ${res.status}` };
+      }
+
+      let text = extractGeminiText(res.data).trim();
+      text = text.replace(/^```[\w]*\n?/g, '').replace(/\n?```$/g, '').trim();
+      if (!text) {
+        if (mi < models.length - 1) continue;
+        return { error: 'Empty transcription' };
+      }
+      console.log('[Gemini STT] OK model=', model, '| chars=', text.length);
+      return { transcript: text, model };
+    } catch (e) {
+      console.error('[Gemini STT] failed model=', model, e.message);
+      if (mi < models.length - 1) continue;
+      return { error: e.message };
+    }
   }
+  return { error: 'No Gemini model available for audio transcription' };
 }
 
 app.get('/api/health/ai', (req, res) => {
-  const key = getGroqApiKey();
+  const key = getGeminiApiKey();
   res.json({
-    groq: {
+    gemini: {
       configured: !!key,
       keyLength: key ? key.length : 0,
-      keyPrefixOk: key ? key.startsWith('gsk_') : false,
-      model: (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim()
+      model: (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim()
     }
   });
 });
 
 app.get('/api/stt/status', (req, res) => {
-  const available = !!getGroqApiKey();
+  const available = !!getGeminiApiKey();
   res.json({
     available,
-    provider: available ? 'groq' : null,
+    provider: available ? 'gemini' : null,
     hint: available
-      ? 'Cloud STT uses Groq Whisper (same GROQ_API_KEY as chat).'
-      : 'Set GROQ_API_KEY in .env / Render — https://console.groq.com/keys'
+      ? 'Cloud STT uses your GEMINI_API_KEY (Google AI Studio).'
+      : 'Set GEMINI_API_KEY in .env / Render — https://aistudio.google.com/apikey'
   });
 });
 
@@ -510,11 +506,11 @@ app.post('/api/stt/transcribe', async (req, res) => {
     if (audio.length > 12_000_000) {
       return res.status(413).json({ error: 'Audio too large — speak shorter (under ~45s)' });
     }
-    const result = await transcribeAudioWithGroq(audio, mimeType, lang);
+    const result = await transcribeAudioWithGemini(audio, mimeType, lang);
     if (result.error) {
       return res.status(502).json({ error: result.error });
     }
-    res.json({ transcript: result.transcript, provider: 'groq', model: result.model });
+    res.json({ transcript: result.transcript, provider: 'gemini', model: result.model });
   } catch (e) {
     console.error('[stt/transcribe]', e.message);
     res.status(500).json({ error: e.message });
@@ -1012,67 +1008,132 @@ function shouldFallbackWebSearch(message, liveContext) {
 }
 
 // ─────────────────────────────────────────────
-// GROQ CHAT — https://console.groq.com/keys
-// Env: GROQ_API_KEY, optional GROQ_MODEL (default llama-3.3-70b-versatile)
+// GOOGLE GEMINI (Generative Language API)
+// Env: GEMINI_API_KEY — https://aistudio.google.com/apikey
+// Optional: GEMINI_MODEL (default gemini-1.5-flash). Auto-fallbacks if 404.
 // ─────────────────────────────────────────────
 
-const GROQ_CHAT_FALLBACKS = Object.freeze([
-  'llama-3.3-70b-versatile',
-  'llama-3.1-8b-instant',
-  'mixtral-8x7b-32768'
+const GEMINI_FALLBACK_MODELS = Object.freeze([
+  'gemini-1.5-flash',
+  'gemini-1.5-flash-8b',
+  'gemini-1.5-pro',
+  'gemini-2.5-flash',
+  'gemini-flash-latest',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro'
 ]);
 
-function groqModelsToTry(primary) {
-  const p = String(primary || 'llama-3.3-70b-versatile').trim();
+function geminiModelsToTry(primary) {
+  const p = String(primary || 'gemini-1.5-flash').trim();
   const out = [p];
-  for (const m of GROQ_CHAT_FALLBACKS) {
+  for (const m of GEMINI_FALLBACK_MODELS) {
     if (!out.includes(m)) out.push(m);
   }
   return out;
 }
 
-async function callGroq(message, systemPrompt) {
-  const groq = getGroqClient();
-  if (!groq) {
-    console.error('GROQ_API_KEY is missing or empty in environment');
+function isGeminiModelUnavailable(res) {
+  if (res.status !== 404) return false;
+  const msg = String(res.data?.error?.message || '').toLowerCase();
+  return (
+    res.data?.error?.status === 'NOT_FOUND' ||
+    msg.includes('not found') ||
+    msg.includes('not available') ||
+    msg.includes('no longer available')
+  );
+}
+
+function extractGeminiText(data) {
+  const cand = data?.candidates?.[0];
+  if (!cand) return '';
+  const parts = cand.content?.parts;
+  if (Array.isArray(parts)) {
+    return parts.map((p) => p.text || '').join('');
+  }
+  return '';
+}
+
+async function callGemini(message, systemPrompt) {
+  const key = getGeminiApiKey();
+  if (!key) {
+    console.error('GEMINI_API_KEY is missing or empty in environment');
     return 'AI service error';
   }
 
-  const preferred = (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim();
-  const models = groqModelsToTry(preferred);
+  const preferred = (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim();
+  const models = geminiModelsToTry(preferred);
   const userText = String(message || '');
+
+  const payload = {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: userText }] }],
+    generationConfig: { temperature: 0.7, maxOutputTokens: 1024 }
+  };
+
+  const mergedText = `[System instructions]\n${systemPrompt}\n\n[User]\n${userText}`;
+  const mergedPayload = {
+    contents: [{ role: 'user', parts: [{ text: mergedText }] }],
+    generationConfig: { temperature: 0.7, maxOutputTokens: 1024 }
+  };
 
   for (let mi = 0; mi < models.length; mi++) {
     const model = models[mi];
+    const url =
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}` +
+      ':generateContent?key=' + encodeURIComponent(key);
+
     try {
-      const completion = await groq.chat.completions.create({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userText }
-        ],
-        temperature: 0.7,
-        max_tokens: 1024
+      let res = await axios.post(url, payload, {
+        headers: { 'Content-Type': 'application/json' },
+        validateStatus: () => true
       });
 
-      const text = completion.choices?.[0]?.message?.content?.trim();
-      if (!text) {
-        console.warn('[Groq] Empty output model=', model);
+      if (res.status === 401 || res.status === 403) {
+        console.error('[Gemini] Auth error — check GEMINI_API_KEY:', res.status);
+        return 'AI service error';
+      }
+
+      if (isGeminiModelUnavailable(res)) {
+        console.warn(`[Gemini] Model "${model}" not available — trying fallback…`);
+        continue;
+      }
+
+      if (res.status !== 200) {
+        const mergedRes = await axios.post(url, mergedPayload, {
+          headers: { 'Content-Type': 'application/json' },
+          validateStatus: () => true
+        });
+        res = mergedRes;
+      }
+
+      if (isGeminiModelUnavailable(res)) continue;
+
+      if (res.status !== 200) {
         if (mi < models.length - 1) continue;
         return 'AI service error';
       }
 
-      console.log('[Groq] OK — model:', model, '| response length:', text.length);
+      const promptBlock = res.data?.promptFeedback?.blockReason;
+      if (promptBlock) return 'I cannot respond to that request, sir.';
+      const finish = res.data?.candidates?.[0]?.finishReason;
+      if (finish === 'SAFETY') return 'I cannot respond to that request, sir.';
+
+      const text = extractGeminiText(res.data);
+      if (!text) {
+        if (mi < models.length - 1) continue;
+        return 'AI service error';
+      }
+
+      console.log('[Gemini] OK — model:', model, '| response length:', text.length);
       return text;
     } catch (e) {
-      const msg = e?.error?.message || e?.message || String(e);
-      console.error('[Groq] Request failed model=', model, '|', msg);
+      console.error('[Gemini] Request failed model=', model, '|', e.message);
       if (mi < models.length - 1) continue;
       return 'AI service error';
     }
   }
 
-  console.error('[Groq] All model fallbacks failed. Set GROQ_MODEL in .env');
+  console.error('[Gemini] All model fallbacks failed.');
   return 'AI service error';
 }
 
@@ -1267,10 +1328,10 @@ app.post('/api/jarvis/chat', async (req, res) => {
     const replyLangDirective = buildReplyLanguageDirective(replyLang);
     let systemPrompt = buildJarvisSystemPrompt(replyLangDirective, liveContext);
 
-    console.log('[jarvis/chat] invoking Groq…');
-    let aiReply = await callGroq(message, systemPrompt);
+    console.log('[jarvis/chat] invoking Gemini…');
+    let aiReply = await callGemini(message, systemPrompt);
     console.log(
-      '[jarvis/chat] Groq finished — reply length:',
+      '[jarvis/chat] Gemini finished — reply length:',
       (aiReply || '').length,
       aiReply === 'AI service error' ? '⚠ AI_SERVICE_ERROR' : ''
     );
@@ -1285,9 +1346,9 @@ app.post('/api/jarvis/chat', async (req, res) => {
       if (web) {
         liveContext += web;
         systemPrompt = buildJarvisSystemPrompt(replyLangDirective, liveContext);
-        console.log('[jarvis/chat] fallback web search — invoking Groq again…');
-        aiReply = await callGroq(message, systemPrompt);
-        console.log('[jarvis/chat] Groq (2nd) finished — reply length:', (aiReply || '').length);
+        console.log('[jarvis/chat] fallback web search — invoking Gemini again…');
+        aiReply = await callGemini(message, systemPrompt);
+        console.log('[jarvis/chat] Gemini (2nd) finished — reply length:', (aiReply || '').length);
       }
     }
 
@@ -1579,7 +1640,7 @@ app.listen(PORT, () => {
   console.log(`🌐 Running on http://localhost:${PORT}`);
   if (process.env.RENDER) console.log('☁️  Render detected — use GOOGLE_TOKEN_JSON env for persistent Google auth');
   console.log('🔗 OAuth redirect URI:', getRedirectUri());
-  console.log(groqKey ? '🤖 Groq AI Ready' : '⚠️ Groq AI OFF — set GROQ_API_KEY on Render and redeploy');
+  console.log(geminiKey ? '🤖 Gemini AI Ready' : '⚠️ Gemini AI OFF — set GEMINI_API_KEY on Render and redeploy');
   console.log('📧 Gmail Ready');
   console.log('📅 Calendar Ready');
   console.log(

@@ -668,7 +668,7 @@ header{
       <button type="button" class="vo-btn mic" id="vo-mic-btn">● START LISTENING</button>
       <button type="button" class="vo-btn stop-spk" id="vo-stop-btn">◼ STOP SPEAKING</button>
     </div>
-    <div class="vo-hint" id="vo-hint-main">GROQ CLOUD VOICE: TAP ORB, SPEAK, TAP ORB AGAIN. EMAILS CONFIRMED BEFORE SEND.</div>
+    <div class="vo-hint" id="vo-hint-main">GEMINI CLOUD VOICE: TAP ORB, SPEAK, TAP ORB AGAIN. EMAILS CONFIRMED BEFORE SEND.</div>
   </div>
 </div>
 
@@ -808,7 +808,7 @@ header{
           <div class="mcard live">
             <div class="mc-top"><span class="mc-ico">🧠</span><span class="mc-badge mcb-on">ONLINE</span></div>
             <div class="mc-name">AI CORE</div>
-            <div class="mc-desc">Groq AI (Llama) powering natural language understanding, voice commands, and intelligent responses.</div>
+            <div class="mc-desc">Google Gemini powering natural language understanding, voice commands, and intelligent responses.</div>
           </div>
           <div class="mcard live" id="mod-gmail">
             <div class="mc-top"><span class="mc-ico">✉</span><span class="mc-badge mcb-on" id="mod-gmail-badge">CONNECTING</span></div>
@@ -1010,7 +1010,7 @@ let mobileSpeechTimer = null;
 const MOBILE_SR_PAUSE_MS = 3000;
 const MOBILE_SR_PAUSE_SHORT_MS = 4500;
 let pendingEmailSendAction = null;
-/** Groq Whisper cloud STT (records mic → server transcribes) — much better than browser STT */
+/** Gemini cloud STT (records mic → server transcribes) — much better than browser STT */
 let cloudSttAvailable = false;
 let useCloudStt = false;
 let mediaRecorder = null;
@@ -1228,17 +1228,17 @@ window.addEventListener('DOMContentLoaded', () => {
         const hint = document.querySelector('.vo-hint');
         if (hint) {
           hint.textContent =
-            'GROQ CLOUD VOICE (accurate): TAP ORB → SPEAK FULL MESSAGE → TAP ORB AGAIN. EMAILS CONFIRMED BEFORE SEND.';
+            'GEMINI CLOUD VOICE (accurate): TAP ORB → SPEAK FULL MESSAGE → TAP ORB AGAIN. EMAILS CONFIRMED BEFORE SEND.';
         }
         const badge = document.getElementById('mod-voice-badge');
         const desc = document.getElementById('mod-voice-desc');
         if (badge) {
-          badge.textContent = 'GROQ STT';
+          badge.textContent = 'GEMINI STT';
           badge.style.background = 'rgba(0,212,255,0.12)';
           badge.style.color = 'var(--c)';
           badge.style.borderColor = 'rgba(0,212,255,0.35)';
         }
-        if (desc) desc.textContent = 'Voice uses Groq Whisper transcription (same GROQ_API_KEY as chat).';
+        if (desc) desc.textContent = 'Voice uses Gemini cloud transcription (same GEMINI_API_KEY as chat).';
       }
     })
     .catch(() => {});
@@ -1497,7 +1497,7 @@ async function startCloudListening() {
     setOrbState('listening');
     const st = document.getElementById('vo-status');
     if (st) st.textContent = 'RECORDING — TAP ORB WHEN DONE';
-    toast('Groq cloud voice: speak, then tap orb again, sir.', 'info');
+    toast('Gemini cloud voice: speak, then tap orb again, sir.', 'info');
     animateMicWave();
 
     clearTimeout(cloudRecordTimer);
@@ -1517,7 +1517,7 @@ function stopCloudListening(opts = {}) {
   cloudRecordTimer = null;
   flatWave();
   const st = document.getElementById('vo-status');
-  if (st) st.textContent = 'TRANSCRIBING WITH GROQ…';
+  if (st) st.textContent = 'TRANSCRIBING WITH GEMINI…';
   setOrbState('thinking');
   if (mediaRecorder && mediaRecorder.state !== 'inactive') {
     try { mediaRecorder.stop(); } catch (e) {
@@ -1569,11 +1569,11 @@ async function finalizeCloudRecording() {
     if (!r.ok || !d.transcript) {
       throw new Error(d.error || 'Transcription failed');
     }
-    voiceDebugLog('Groq STT: ' + d.transcript);
+    voiceDebugLog('Gemini STT: ' + d.transcript);
     await commitVoiceUserText(d.transcript);
   } catch (e) {
     voiceResultDone = false;
-    toast('Cloud STT failed: ' + (e.message || e) + '. Set GROQ_API_KEY on server.', 'error');
+    toast('Cloud STT failed: ' + (e.message || e) + '. Set GEMINI_API_KEY on server.', 'error');
     setOrbState('idle');
     document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
   }
