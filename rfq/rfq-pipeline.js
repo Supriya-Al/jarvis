@@ -23,7 +23,9 @@ const {
   humanizeSlug,
   companySlugFromUrl,
   isWeakCompanyName,
-  isNumericCompanySlug
+  isNumericCompanySlug,
+  isValidBusinessEmail,
+  sanitizeAllSupplierContacts
 } = require('../lib/company-enrich');
 const {
   geminiDiscoverSuppliersWithContacts,
@@ -34,6 +36,8 @@ const {
 } = require('../lib/gemini-suppliers');
 const {
   TOP10_PLATFORM_QUOTAS,
+  TOP5_PLATFORM_QUOTAS,
+  getPlatformBucket,
   selectTopByPlatformQuotas,
   countByPlatform,
   quotaShortfallWarnings
@@ -326,6 +330,17 @@ async function searchSuppliers(intent) {
   const webList = await searchSuppliersFromWeb(intent);
   let suppliers = mergeSupplierLists(geminiList, webList);
 
+  if (getGeminiApiKeyFromEnv()) {
+    for (const [platformKey, target] of Object.entries(TOP10_PLATFORM_QUOTAS)) {
+      const have = suppliers.filter((s) => getPlatformBucket(s) === platformKey).length;
+      if (have < target) {
+        const { geminiDiscoverForPlatform } = require('../lib/gemini-suppliers');
+        const more = await geminiDiscoverForPlatform(intent, platformKey, target - have);
+        if (more.length) suppliers = mergeSupplierLists(suppliers, more);
+      }
+    }
+  }
+
   const withEmail = suppliers.filter((s) => s.email).length;
   const strong = suppliers.filter((s) => !isWeakCompanyName(s.company) && s.email);
   if (strong.length >= 5) {
@@ -526,15 +541,9 @@ function formatSupplierDetailBlock(s, rank, opts = {}) {
   if (s.location) lines.push(`   Location: ${s.location}`);
   if (s.website) lines.push(`   Website: ${s.website}`);
   lines.push(`   Profile: ${cleanSupplierUrl(s.url) || '—'}`);
-  const em =
-    s.email || (s.emailsFound && s.emailsFound.length ? s.emailsFound.join(', ') : '—');
+  const em = s.email && isValidBusinessEmail(s.email) ? s.email : '—';
   lines.push(`   Email: ${em}${s.emailSource ? ` (${s.emailSource})` : ''}`);
   if (s.phone) lines.push(`   Phone: ${s.phone}`);
-  else if (s.phonesFound?.length) {
-    const { formatIndianPhone } = require('../lib/company-enrich');
-    const fmt = formatIndianPhone(s.phonesFound[0]);
-    if (fmt) lines.push(`   Phone: ${fmt}`);
-  }
   if (s.moq) lines.push(`   MOQ: ${s.moq}`);
   if (s.priceHint) lines.push(`   Price: ${s.priceHint}`);
   if (s.rating) lines.push(`   Rating: ${s.rating}`);
@@ -559,13 +568,15 @@ function formatRfqSummary(campaign, sendResult) {
   const provider = campaign.searchProvider
     ? ` (via ${campaign.searchProvider.replace(/-/g, ' ')})`
     : '';
+  const top5Counts = countByPlatform(campaign.top5 || []);
+  const q5 = campaign.top5Quotas || TOP5_PLATFORM_QUOTAS;
   const platCounts = countByPlatform(campaign.top10 || []);
   const quotas = campaign.platformQuotas || TOP10_PLATFORM_QUOTAS;
   lines.push(
-    `Top 10 mix: IndiaMART (${platCounts.indiamart}/${quotas.indiamart}), Alibaba (${platCounts.alibaba}/${quotas.alibaba}), Made-in-China (${platCounts['made-in-china']}/${quotas['made-in-china']})${provider}`
+    `RFQ top 5 (mixed): IndiaMART (${top5Counts.indiamart}/${q5.indiamart}), Alibaba (${top5Counts.alibaba}/${q5.alibaba}), Made-in-China (${top5Counts['made-in-china']}/${q5['made-in-china']})${provider}`
   );
   lines.push(
-    `${campaign.counts?.discovered || 0} suppliers discovered · ${campaign.counts?.withEmail || 0} with email · top 5 chosen for RFQ`
+    `Top 10: IndiaMART (${platCounts.indiamart}/${quotas.indiamart}), Alibaba (${platCounts.alibaba}/${quotas.alibaba}), Made-in-China (${platCounts['made-in-china']}/${quotas['made-in-china']}) · ${campaign.counts?.discovered || 0} discovered · ${campaign.counts?.withEmail || 0} with email`
   );
 
   if (sendResult) {
@@ -602,8 +613,17 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
   const intent = await parseUserIntent(userMessage, callGeminiJson);
   let suppliers = await searchSuppliers(intent);
   let searchProvider = getLastSearchProvider();
-  if (suppliers.some((s) => s.emailSource === 'gemini-web-search')) {
+  const geminiSourced = suppliers.filter((s) => String(s.id || '').startsWith('gemini-')).length;
+  if (geminiSourced > 0) {
+    searchProvider =
+      geminiSourced >= suppliers.length / 2 ? 'gemini-balanced' : 'gemini-balanced+scrape';
+  } else if (suppliers.some((s) => s.emailSource === 'gemini-web-search')) {
     searchProvider = 'gemini-contacts';
+  }
+  if (!getGeminiApiKeyFromEnv() && countByPlatform(suppliers).alibaba === 0) {
+    warnings.push(
+      'GEMINI_API_KEY required on Render to find Alibaba and Made-in-China suppliers (scrape alone is usually IndiaMART only).'
+    );
   }
   if (!suppliers.length) {
     const help = searchConfigHelp();
@@ -613,15 +633,57 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     console.log('[RFQ] search provider:', searchProvider, '| suppliers:', suppliers.length);
   }
 
-  suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 10);
+  suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 15);
+  sanitizeAllSupplierContacts(suppliers);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
+  sanitizeAllSupplierContacts(suppliers);
 
-  let top10 = selectTopByPlatformQuotas(suppliers, TOP10_PLATFORM_QUOTAS, true, intent, isWeakBottleListing);
+  let top10 = selectTopByPlatformQuotas(
+    suppliers,
+    TOP10_PLATFORM_QUOTAS,
+    true,
+    intent,
+    snippetProductScore
+  );
   if (!top10.length && suppliers.length) {
-    top10 = selectTopByPlatformQuotas(suppliers, TOP10_PLATFORM_QUOTAS, false, intent, isWeakBottleListing);
+    top10 = selectTopByPlatformQuotas(
+      suppliers,
+      TOP10_PLATFORM_QUOTAS,
+      false,
+      intent,
+      snippetProductScore
+    );
   }
-  const top5 = selectTopN(top10, 5, false, intent);
-  const quotaWarnings = quotaShortfallWarnings(top10, TOP10_PLATFORM_QUOTAS);
+  let top5 = selectTopByPlatformQuotas(
+    suppliers,
+    TOP5_PLATFORM_QUOTAS,
+    true,
+    intent,
+    snippetProductScore
+  );
+  if (top5.length < 5) {
+    const more = selectTopByPlatformQuotas(
+      suppliers,
+      TOP5_PLATFORM_QUOTAS,
+      false,
+      intent,
+      snippetProductScore
+    );
+    const seen = new Set(top5.map((s) => s.id || s.url));
+    for (const s of more) {
+      if (top5.length >= 5) break;
+      if (seen.has(s.id || s.url)) continue;
+      top5.push(s);
+      seen.add(s.id || s.url);
+    }
+  }
+  sanitizeAllSupplierContacts(top5);
+  sanitizeAllSupplierContacts(top10);
+
+  const quotaWarnings = [
+    ...quotaShortfallWarnings(top5, TOP5_PLATFORM_QUOTAS),
+    ...quotaShortfallWarnings(top10, TOP10_PLATFORM_QUOTAS)
+  ];
 
   const campaign = {
     id: `rfq-${Date.now()}`,
@@ -631,6 +693,7 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     warnings: [...warnings, ...quotaWarnings],
     searchProvider: searchProvider || getLastSearchProvider(),
     platformQuotas: TOP10_PLATFORM_QUOTAS,
+    top5Quotas: TOP5_PLATFORM_QUOTAS,
     counts: {
       discovered: suppliers.length,
       withEmail: suppliers.filter((s) => s.email).length,

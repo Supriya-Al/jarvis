@@ -2365,9 +2365,8 @@ function rfqCardHtml(s, rank, isTop5) {
     (s.location ? row('Location', escRfq(s.location)) : '') +
     (s.website ? row('Website', '<a href="' + escRfq(s.website) + '" target="_blank" rel="noopener">' + escRfq(s.website.length > 60 ? s.website.slice(0, 60) + '…' : s.website) + '</a>') : '') +
     row('Profile', url) +
-    row('Email', escRfq(em) + (s.emailSource ? ' <span style="opacity:0.6">(' + escRfq(s.emailSource) + ')</span>' : '')) +
-    (s.phone ? row('Phone', escRfq(s.phone)) : '') +
-    (s.phonesFound && s.phonesFound.length > 1 ? row('Alt phones', escRfq(s.phonesFound.slice(1, 3).join(', '))) : '') +
+    row('Email', escRfq(em && em.includes('@') ? em : '—') + (s.emailSource && em && em.includes('@') ? ' <span style="opacity:0.6">(' + escRfq(s.emailSource) + ')</span>' : '')) +
+    (s.phone && /^\+?\d/.test(String(s.phone)) ? row('Phone', escRfq(s.phone)) : '') +
     (s.moq ? row('MOQ', escRfq(s.moq)) : '') +
     (s.priceHint ? row('Price', escRfq(s.priceHint)) : '') +
     (s.rating ? row('Rating', escRfq(s.rating)) : '') +
