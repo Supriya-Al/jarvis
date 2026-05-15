@@ -1992,25 +1992,34 @@ async function isSupplierRfqIntent(text) {
     const d = await r.json();
     return !!d.isRfq;
   } catch {
+    const t = String(text || '').toLowerCase();
+    const hasProduct = /\b(water\s*bottles?|bottles?|aquanity)\b/i.test(t);
+    const hasQty = /\b(\d+)\s*(units?|quantity|bottles?)\b/i.test(t) || /\bquantity\s+(is\s+)?\d+/i.test(t);
+    const hasBudget = /\b(budget|\$|dollar|usd|inr)\b/i.test(t) || /\d+\s*dollars?\b/i.test(t);
+    if (hasProduct && (hasQty || hasBudget)) return true;
     return /\b(distribut(or|ion)|seller|supplier|rfq|sourcing)\b/i.test(text) &&
       /\b(bottle|water|aquanity|indiamart|alibaba)\b/i.test(text);
   }
 }
 
+function rfqProgressMessage() {
+  return (
+    'Running supplier sourcing automatically, sir.\n\n' +
+    'Searching IndiaMART, Alibaba, Made-in-China → collecting data → AI filter → top 10 → top 5 → sending RFQ emails.\n\n' +
+    'This may take 1–3 minutes. Please wait…'
+  );
+}
+
 async function processVoiceQuery(text) {
   text = normalizeVoiceTranscript(String(text || '').trim());
-  if (await isSupplierRfqIntent(text)) {
-    setOrbState('idle');
-    addVoiceLine('jarvis', 'Opening supplier RFQ pipeline, sir. Review top suppliers and send RFQ emails there.');
-    speakReply('Opening supplier sourcing module, sir.', 'en');
-    setTimeout(() => {
-      location.href = '/rfq?q=' + encodeURIComponent(text);
-    }, 1200);
-    return;
-  }
+  const rfqMode = await isSupplierRfqIntent(text);
   setOrbState('thinking');
   addMsg('user', text);
   const el = addMsg('jarvis', '', true);
+  if (rfqMode) {
+    el.querySelector('.msg-bub').textContent = rfqProgressMessage();
+    addVoiceLine('jarvis', 'Running full supplier RFQ pipeline now, sir.');
+  }
 
   let context = buildContext(text);
   context = await fetchFreshContext(text, context);
@@ -2028,6 +2037,15 @@ async function processVoiceQuery(text) {
     reply = d.reply || 'Systems momentarily offline, sir.';
     replyLang = d.language === 'ta' ? 'ta' : 'en';
     handleNeedsGoogleAuth(d);
+
+    if (d.rfq) {
+      el.querySelector('.msg-bub').textContent = reply;
+      appendRfqDetailsToBubble(el, d.rfq);
+      addVoiceLine('jarvis', reply.split('\n').slice(0, 6).join('\n'));
+      speakReply('Supplier sourcing complete. RFQ emails sent where addresses were found, sir.', replyLang);
+      document.getElementById('chat-msgs').scrollTop = 99999;
+      return;
+    }
 
     if (d.pendingEmail) {
       el.querySelector('.msg-bub').textContent = reply;
@@ -2199,10 +2217,24 @@ async function sendChat() {
   await askJarvis(text);
 }
 
+function appendRfqDetailsToBubble(el, rfq) {
+  if (!rfq || !el) return;
+  const bub = el.querySelector('.msg-bub');
+  if (!bub) return;
+  const link = document.createElement('div');
+  link.style.marginTop = '10px';
+  link.innerHTML = '<a href="/rfq" style="color:var(--c)">Open RFQ dashboard →</a>';
+  bub.appendChild(link);
+}
+
 async function askJarvis(text) {
   show('chat', document.getElementById('nav-chat'));
   addMsg('user', text);
   const el = addMsg('jarvis', '', true);
+  const rfqMode = await isSupplierRfqIntent(text);
+  if (rfqMode) {
+    el.querySelector('.msg-bub').textContent = rfqProgressMessage();
+  }
 
   let context = buildContext(text);
   context = await fetchFreshContext(text, context);
@@ -2216,6 +2248,13 @@ async function askJarvis(text) {
     const d = await r.json();
     let reply = d.reply || 'Systems momentarily offline, sir.';
     handleNeedsGoogleAuth(d);
+
+    if (d.rfq) {
+      el.querySelector('.msg-bub').textContent = reply;
+      appendRfqDetailsToBubble(el, d.rfq);
+      document.getElementById('chat-msgs').scrollTop = 99999;
+      return;
+    }
 
     if (d.pendingEmail) {
       el.querySelector('.msg-bub').textContent = reply;

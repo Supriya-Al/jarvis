@@ -1266,6 +1266,35 @@ app.post('/api/jarvis/chat', async (req, res) => {
     currentLanguage = replyLang;
     console.log('[jarvis/chat]', new Date().toISOString(), '| chars:', (message || '').length, '| replyLang:', replyLang, '| preview:', preview);
 
+    // ── Supplier RFQ: run full pipeline automatically (no follow-up questions) ──
+    if (isRfqIntent(message)) {
+      console.log('[jarvis/chat] RFQ auto pipeline — no generic chat');
+      try {
+        const result = await runRfqPipelineAuto(message, callGeminiJsonForRfq);
+        return res.json({
+          reply: result.summary,
+          language: replyLang,
+          rfq: {
+            campaignId: result.campaign.id,
+            intent: result.campaign.intent,
+            top5: result.campaign.top5,
+            top10: result.campaign.top10,
+            counts: result.campaign.counts,
+            sendResult: result.sendResult,
+            warnings: result.campaign.warnings
+          }
+        });
+      } catch (e) {
+        console.error('[jarvis/chat] RFQ auto failed:', e.message);
+        return res.json({
+          reply:
+            `Supplier sourcing could not complete: ${e.message}. ` +
+            'Set GEMINI_API_KEY, GOOGLE_SEARCH_API_KEY, GOOGLE_SEARCH_ENGINE_ID, and RFQ_SMTP_PASS.',
+          language: replyLang
+        });
+      }
+    }
+
     // ── Detect intent (English + Tamil cues) ──
     const isCalendarRead =
       /calendar|schedule|meeting|event|today|week|upcoming/i.test(message) ||
@@ -1662,7 +1691,26 @@ app.get('/', (req, res) => {
 // ─────────────────────────────────────────────
 
 const { registerRfqRoutes } = require('./rfq/rfq-routes');
+const {
+  isRfqIntent,
+  parseJsonFromAi,
+  runRfqPipelineAuto
+} = require('./rfq/rfq-pipeline');
 registerRfqRoutes(app, { callGemini });
+
+async function callGeminiJsonForRfq(userMessage, systemPrompt) {
+  const raw = await callGemini(
+    userMessage,
+    systemPrompt + '\n\nCRITICAL: Reply with ONLY one valid JSON object. No markdown.'
+  );
+  if (raw === 'AI service error') throw new Error('Gemini unavailable — set GEMINI_API_KEY in .env');
+  try {
+    return parseJsonFromAi(raw);
+  } catch {
+    const retry = await callGemini(userMessage, systemPrompt + '\n\nOutput ONLY minified JSON.');
+    return parseJsonFromAi(retry);
+  }
+}
 
 // ─────────────────────────────────────────────
 // START SERVER

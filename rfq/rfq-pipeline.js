@@ -362,15 +362,91 @@ async function sendRfqViaSmtp(suppliers, intent) {
   return { sent: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
 }
 
+function isPersonalEmailOrCalendarOnly(text) {
+  const t = String(text || '');
+  if (/\b(read|show|list|check|open|summarize)\s+(my\s+)?(inbox|emails?|mail)\b/i.test(t)) return true;
+  if (/\bmy\s+(calendar|schedule|meetings?)\b/i.test(t)) return true;
+  if (
+    /\bsend\s+(?:an?\s+)?(?:e-?)?mail\s+to\s+[a-z]/i.test(t) &&
+    !/\b(supplier|distribut|manufacturer|wholesale|bottle|rfq|sourcing)\b/i.test(t)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isRfqIntent(text) {
-  const t = String(text || '').toLowerCase();
-  return (
+  const t = String(text || '').toLowerCase().trim();
+  if (!t || t.length < 8) return false;
+  if (isPersonalEmailOrCalendarOnly(text)) return false;
+
+  const hasProduct =
+    /\b(water\s*bottles?|bottles?|pet\s*bottle|packaging|aquanity)\b/i.test(t) ||
+    /\b(product|item|goods)\b/i.test(t);
+  const hasQty =
+    /\b(\d+)\s*(units?|pieces?|pcs|qty|quantity|bottles?)\b/i.test(t) ||
+    /\bquantity\s+(is\s+)?\d+/i.test(t) ||
+    /\bqty\s*[:=]?\s*\d+/i.test(t);
+  const hasBudget =
+    /\b(budget|usd|\$|dollar|inr|rupee|rupees)\b/i.test(t) ||
+    /\b\d+\s*(dollars?|usd|inr|rupees?)\b/i.test(t);
+  const hasSourcing =
     /\b(rfq|request for quotation|sourcing|source suppliers?)\b/i.test(t) ||
+    /\b(distribut(or|ion)|seller|supplier|manufacturer|wholesale|vendor)\b/i.test(t) ||
+    /\b(indiamart|alibaba|made.in.china)\b/i.test(t) ||
+    /\b(looking for|find|search for|need)\b/i.test(t);
+
+  if (hasProduct && (hasQty || hasBudget)) return true;
+  if (hasSourcing && hasProduct) return true;
+  if (hasSourcing && (hasQty || hasBudget)) return true;
+
+  return (
     /\b(looking for|find|search for).{0,40}\b(distribut(or|ion)|seller|supplier|manufacturer|wholesale)\b/i.test(t) ||
     /\b(distribut(or|ion)|seller|supplier).{0,50}\b(bottle|water|pet|packaging)\b/i.test(t) ||
     /\b(bottle|water bottle|pet bottle).{0,50}\b(distribut|seller|supplier|indiamart|alibaba)\b/i.test(t) ||
     /\b(indiamart|alibaba|made.in.china)\b/i.test(t)
   );
+}
+
+function formatRfqSummary(campaign, sendResult) {
+  const i = campaign.intent || {};
+  const lines = [];
+  lines.push('Supplier sourcing complete, sir. No further input needed.');
+  lines.push('');
+  lines.push(`Product: ${i.product || '—'}${i.brand ? ` (${i.brand})` : ''}`);
+  lines.push(`Quantity: ${i.quantity != null ? `${i.quantity} ${i.quantityUnit || 'units'}` : '—'}`);
+  const budget = [];
+  if (i.budgetUsd != null) budget.push(`USD ${i.budgetUsd}`);
+  if (i.budgetInr != null) budget.push(`INR ${i.budgetInr}`);
+  lines.push(`Budget: ${budget.length ? budget.join(' / ') : '—'}`);
+  lines.push('');
+  lines.push(
+    `Platforms searched: IndiaMART, Alibaba, Made-in-China · Found ${campaign.counts?.discovered || 0} listings · ${campaign.counts?.withEmail || 0} with email`
+  );
+  lines.push(`Top 10 filtered → Top 5 ranked for RFQ.`);
+
+  if (sendResult) {
+    lines.push('');
+    lines.push(`RFQ emails sent: ${sendResult.sent} · Failed: ${sendResult.failed}`);
+  } else if (!smtpReady()) {
+    lines.push('');
+    lines.push('RFQ send skipped — set RFQ_SMTP_PASS (Gmail App Password) in .env and redeploy.');
+  }
+
+  lines.push('');
+  lines.push('Top 5 suppliers:');
+  (campaign.top5 || []).forEach((s, n) => {
+    const em = s.email ? s.email : '(no email on page)';
+    lines.push(`${n + 1}. [${s.trustScore || '—'}] ${s.name.slice(0, 70)}`);
+    lines.push(`   ${s.platformName} · ${em}`);
+  });
+
+  if ((campaign.warnings || []).length) {
+    lines.push('');
+    lines.push('Notes: ' + campaign.warnings.join(' '));
+  }
+
+  return lines.join('\n');
 }
 
 async function runRfqPipeline(userMessage, callGeminiJson) {
@@ -414,6 +490,32 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
   return campaign;
 }
 
+/**
+ * Full automatic flow: search → filter → top 10 → top 5 → send RFQ (no follow-up questions).
+ */
+async function runRfqPipelineAuto(userMessage, callGeminiJson) {
+  const campaign = await runRfqPipeline(userMessage, callGeminiJson);
+  let sendResult = null;
+
+  if (smtpReady()) {
+    const targets = campaign.top5 || [];
+    const withEmail = targets.filter((s) => s.email);
+    if (withEmail.length) {
+      sendResult = await sendRfqViaSmtp(targets, campaign.intent);
+      campaign.emailsSent = true;
+      campaign.sendResult = sendResult;
+      updateCampaign(campaign);
+    } else {
+      campaign.warnings = campaign.warnings || [];
+      campaign.warnings.push('No emails found on top-5 pages — RFQ not sent.');
+      updateCampaign(campaign);
+    }
+  }
+
+  const summary = formatRfqSummary(campaign, sendResult);
+  return { campaign, sendResult, summary };
+}
+
 function getGeminiApiKeyFromEnv() {
   return (process.env.GEMINI_API_KEY || '').trim();
 }
@@ -421,10 +523,13 @@ function getGeminiApiKeyFromEnv() {
 module.exports = {
   PLATFORMS,
   isRfqIntent,
+  isPersonalEmailOrCalendarOnly,
   smtpReady,
   getSmtpConfig,
   parseJsonFromAi,
+  formatRfqSummary,
   runRfqPipeline,
+  runRfqPipelineAuto,
   sendRfqViaSmtp,
   readDb,
   writeDb,
