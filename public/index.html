@@ -221,17 +221,23 @@ header{
 .mc-desc{font-size:10px;color:var(--c3);line-height:1.6;}
 
 /* ═══════════════════════════════════════
-   VOICE OVERLAY
+   VOICE OVERLAY — full viewport column; footer never overlaps transcript
    ═══════════════════════════════════════ */
 #voice-overlay{
   position:fixed;inset:0;z-index:1000;
-  background:rgba(0,5,14,0.97);
-  display:none;flex-direction:column;align-items:center;justify-content:flex-start;
+  background:rgba(0,5,14,0.98);
+  display:none;
+  flex-direction:column;
+  align-items:stretch;
+  justify-content:flex-start;
   backdrop-filter:blur(6px);
-  padding:max(70px, calc(env(safe-area-inset-top) + 60px)) max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-  overflow-y:auto;
-  -webkit-overflow-scrolling:touch;
-  gap:0;
+  padding:0;
+  overflow:hidden;
+  min-height:100vh;
+  min-height:100dvh;
+  max-height:100vh;
+  max-height:100dvh;
+  box-sizing:border-box;
 }
 #voice-overlay.open{display:flex;}
 #voice-overlay::before{
@@ -241,22 +247,85 @@ header{
     linear-gradient(90deg,rgba(0,212,255,0.02) 1px,transparent 1px);
   background-size:40px 40px;
   pointer-events:none;
+  z-index:0;
+}
+.vo-topbar{
+  position:relative;
+  z-index:10060;
+  flex-shrink:0;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+  background:rgba(0,5,14,0.99);
+  border-bottom:1px solid rgba(0,212,255,0.15);
+}
+.vo-topbar .vo-title{
+  margin:0;
+  flex:1;
+  min-width:0;
+  text-align:left;
+  font-family:'Orbitron',sans-serif;
+  font-size:clamp(9px, 2.8vw, 11px);
+  letter-spacing:clamp(2px, 0.8vw, 5px);
+  color:rgba(0,212,255,0.5);
 }
 .vo-close{
-  position:fixed;
-  top:max(16px, env(safe-area-inset-top));
-  right:max(16px, env(safe-area-inset-right));
-  z-index:1001;
-  background:rgba(0,8,20,0.9);border:1px solid rgba(0,212,255,0.2);color:var(--c3);
-  font-family:'Share Tech Mono',monospace;font-size:11px;letter-spacing:2px;
-  cursor:pointer;padding:10px 18px;min-height:44px;min-width:44px;border-radius:4px;transition:all 0.2s;
-  -webkit-tap-highlight-color:transparent;touch-action:manipulation;
+  position:relative;
+  top:auto;
+  right:auto;
+  z-index:10061;
+  flex-shrink:0;
+  background:rgba(0,40,60,0.96);
+  border:1px solid rgba(0,212,255,0.4);
+  color:var(--c);
+  font-family:'Share Tech Mono',monospace;
+  font-size:11px;
+  letter-spacing:1px;
+  cursor:pointer;
+  padding:12px 14px;
+  min-height:48px;
+  min-width:min(128px, 40vw);
+  border-radius:6px;
+  transition:all 0.2s;
+  -webkit-tap-highlight-color:transparent;
+  touch-action:manipulation;
+  box-shadow:0 2px 14px rgba(0,0,0,0.55);
 }
-.vo-close:hover{color:var(--r);border-color:rgba(255,68,102,0.3);}
-.vo-title{
-  font-family:'Orbitron',sans-serif;font-size:10px;letter-spacing:7px;
-  color:rgba(0,212,255,0.25);margin-bottom:20px;margin-top:10px;
-  text-align:center;
+.vo-close:hover{color:var(--r);border-color:rgba(255,68,102,0.45);}
+.vo-scroll{
+  position:relative;
+  z-index:1;
+  flex:1;
+  min-height:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  padding:10px max(12px, env(safe-area-inset-right)) 20px max(12px, env(safe-area-inset-left));
+}
+.vo-footer{
+  position:relative;
+  z-index:10055;
+  flex-shrink:0;
+  width:100%;
+  padding:12px max(12px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background:linear-gradient(180deg, rgba(0,5,14,0) 0%, rgba(0,5,14,0.92) 22%, rgba(0,5,14,1) 100%);
+  border-top:1px solid rgba(0,212,255,0.18);
+  box-shadow:0 -10px 28px rgba(0,0,0,0.5);
+}
+.vo-footer .vo-controls{margin-bottom:8px;}
+.vo-footer .vo-hint{padding:0 8px;margin:0 auto;max-width:100%;}
+.vo-btn.back-chat{
+  width:100%;
+  max-width:100%;
+  margin-bottom:10px;
+  border:1px solid rgba(0,212,255,0.25);
+  color:var(--c2);
+  background:rgba(0,212,255,0.06);
 }
 
 /* ORB */
@@ -318,10 +387,25 @@ header{
 
 /* TRANSCRIPT */
 .vo-transcript-wrap{
-  width:100%;max-width:480px;margin-bottom:16px;
-  min-height:70px;display:flex;flex-direction:column;gap:8px;
+  width:100%;
+  max-width:min(480px, 100%);
+  margin-bottom:0;
+  min-height:48px;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  flex-shrink:0;
 }
-.vo-line{padding:10px 16px;border-radius:6px;font-size:12px;line-height:1.65;animation:msgIn 0.25s ease;}
+.vo-line{
+  padding:10px 14px;
+  border-radius:6px;
+  font-size:clamp(11px, 3.4vw, 13px);
+  line-height:1.55;
+  animation:msgIn 0.25s ease;
+  word-break:break-word;
+  overflow-wrap:anywhere;
+  max-width:100%;
+}
 .vo-line.user{
   background:rgba(0,212,255,0.06);border:1px solid rgba(0,212,255,0.12);
   color:rgba(0,212,255,0.82);text-align:right;border-radius:8px 2px 8px 8px;align-self:flex-end;
@@ -333,12 +417,15 @@ header{
 .vo-line .vlbl{font-size:8px;letter-spacing:2px;color:rgba(0,212,255,0.22);margin-bottom:3px;}
 .vo-line.user .vlbl{text-align:right;}
 
-/* CONTROLS */
-.vo-controls{display:flex;gap:12px;align-items:center;margin-bottom:10px;flex-wrap:wrap;justify-content:center;}
+/* CONTROLS (in .vo-footer on mobile — full width stack) */
+.vo-controls{display:flex;gap:10px;align-items:stretch;flex-wrap:wrap;justify-content:center;width:100%;}
+.vo-footer .vo-controls{flex-direction:column;}
+.vo-footer .vo-btn{width:100%;max-width:100%;justify-content:center;}
 .vo-btn{
   font-family:'Share Tech Mono',monospace;font-size:9px;letter-spacing:2px;
   padding:12px 20px;min-height:48px;min-width:44px;border-radius:5px;cursor:pointer;transition:all 0.2s;
   -webkit-tap-highlight-color:transparent;touch-action:manipulation;
+  display:inline-flex;align-items:center;justify-content:center;
 }
 .vo-btn.mic{background:rgba(255,68,102,0.08);border:1px solid rgba(255,68,102,0.25);color:var(--r);}
 .vo-btn.mic:hover{background:rgba(255,68,102,0.16);}
@@ -454,7 +541,7 @@ header{
   .compose-footer .compose-send-btn,
   .compose-footer .compose-cancel-btn{flex:1;min-width:0;}
   .vo-hint{font-size:7px;padding:0 8px;line-height:1.5;}
-  .vo-title{margin-bottom:12px;letter-spacing:4px;}
+  .vo-topbar .vo-title{letter-spacing:3px;}
   .vo-controls{gap:8px;}
   .vo-btn{font-size:8px;padding:10px 14px;}
   .corner{opacity:0.35;}
@@ -499,33 +586,39 @@ header{
      VOICE OVERLAY
      ═══════════════════════════════════════════ -->
 <div id="voice-overlay">
-  <button class="vo-close" id="vo-close-btn">✕ CLOSE</button>
-  <div class="vo-title">◈ VOICE INTERFACE</div>
+  <div class="vo-topbar">
+    <div class="vo-title">◈ VOICE INTERFACE</div>
+    <button type="button" class="vo-close" id="vo-close-btn" aria-label="Close voice mode">✕ CLOSE</button>
+  </div>
+  <div class="vo-scroll">
+    <!-- Browser compatibility message -->
+    <div id="voice-compat-msg">
+      ⚠ Voice recognition requires Chrome or Safari on HTTPS.<br>
+      Make sure your site is served via <strong>https://</strong> and you've allowed microphone access.
+    </div>
 
-  <!-- Browser compatibility message -->
-  <div id="voice-compat-msg">
-    ⚠ Voice recognition requires Chrome or Safari on HTTPS.<br>
-    Make sure your site is served via <strong>https://</strong> and you've allowed microphone access.
+    <div class="vo-orb-wrap">
+      <div class="vo-ring"></div>
+      <div class="vo-ring"></div>
+      <div class="vo-ring"></div>
+      <div id="vo-orb">🎙️</div>
+    </div>
+
+    <div class="vo-wave" id="vo-wave"></div>
+
+    <div id="vo-status">CLICK ORB TO SPEAK</div>
+
+    <div class="vo-transcript-wrap" id="vo-transcript"></div>
   </div>
 
-  <div class="vo-orb-wrap">
-    <div class="vo-ring"></div>
-    <div class="vo-ring"></div>
-    <div class="vo-ring"></div>
-    <div id="vo-orb">🎙️</div>
+  <div class="vo-footer">
+    <button type="button" class="vo-btn back-chat" id="vo-back-chat-btn">← BACK TO CHAT</button>
+    <div class="vo-controls">
+      <button type="button" class="vo-btn mic" id="vo-mic-btn">● START LISTENING</button>
+      <button type="button" class="vo-btn stop-spk" id="vo-stop-btn">◼ STOP SPEAKING</button>
+    </div>
+    <div class="vo-hint">SAY: "READ MY EMAILS" · "WHAT'S ON MY CALENDAR" · "SEND EMAIL TO [NAME]"</div>
   </div>
-
-  <div class="vo-wave" id="vo-wave"></div>
-
-  <div id="vo-status">CLICK ORB TO SPEAK</div>
-
-  <div class="vo-transcript-wrap" id="vo-transcript"></div>
-
-  <div class="vo-controls">
-    <button class="vo-btn mic" id="vo-mic-btn">● START LISTENING</button>
-    <button class="vo-btn stop-spk" id="vo-stop-btn">◼ STOP SPEAKING</button>
-  </div>
-  <div class="vo-hint">SAY: "READ MY EMAILS" · "WHAT'S ON MY CALENDAR" · "SEND EMAIL TO [NAME]"</div>
 </div>
 
 <!-- COMPOSE MODAL -->
@@ -833,6 +926,9 @@ let analyser = null;
 let micStream = null;
 let currentAudio = null;
 let voiceResultDone = false;
+/** Mobile continuous SR: accumulate finals until pause, then stop() */
+let mobileSpeechBuffer = '';
+let mobileSpeechTimer = null;
 
 const synth = window.speechSynthesis;
 
@@ -848,6 +944,7 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('voice-mode-btn').addEventListener('click', openVoice);
   document.getElementById('voice-inp-btn').addEventListener('click', openVoice);
   document.getElementById('vo-close-btn').addEventListener('click', closeVoice);
+  document.getElementById('vo-back-chat-btn').addEventListener('click', closeVoice);
   document.getElementById('vo-orb').addEventListener('click', handleOrbClick);
   document.getElementById('vo-mic-btn').addEventListener('click', handleMicBtnClick);
   document.getElementById('vo-stop-btn').addEventListener('click', stopSpeaking);
@@ -982,7 +1079,9 @@ function openVoice() {
     compat.classList.remove('show');
   }
   document.getElementById('voice-overlay').classList.add('open');
-  document.getElementById('voice-status').textContent = 'VOICE MODE ACTIVE';
+  document.getElementById('vo-status').textContent = 'VOICE MODE ACTIVE';
+  const vs = document.getElementById('voice-status');
+  if (vs) vs.textContent = 'VOICE MODE ACTIVE';
   // Resume AudioContext if it was suspended (iOS autoplay policy)
   if (audioCtx && audioCtx.state === 'suspended') {
     audioCtx.resume().catch(() => {});
@@ -990,10 +1089,15 @@ function openVoice() {
 }
 
 function closeVoice() {
-  stopListening();
+  stopListening({ flushMobileBuffer: false });
   stopSpeaking();
   document.getElementById('voice-overlay').classList.remove('open');
-  document.getElementById('voice-status').textContent = 'CLICK TO SPEAK';
+  document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
+  const vs = document.getElementById('voice-status');
+  if (vs) vs.textContent = 'CLICK TO SPEAK';
+  if (typeof show === 'function' && document.getElementById('nav-chat')) {
+    show('chat', document.getElementById('nav-chat'));
+  }
 }
 
 // ── MIC SETUP ──
@@ -1019,7 +1123,7 @@ async function setupMic() {
 
 // ── TOGGLE LISTEN ──
 function toggleListen() {
-  if (isListening) { stopListening(); return; }
+  if (isListening) { stopListening({ flushMobileBuffer: true }); return; }
   startListening();
 }
 
@@ -1054,6 +1158,9 @@ function startListening() {
   }
 
   voiceResultDone = false;
+  mobileSpeechBuffer = '';
+  clearTimeout(mobileSpeechTimer);
+  mobileSpeechTimer = null;
 
   recognition = new SR_CLASS();
   recognition.lang = 'en-US';
@@ -1080,23 +1187,30 @@ function startListening() {
     }
   };
 
+  // Mobile: accumulate all isFinal chunks; first isFinal alone is often just "tell".
+  // After ~1.15s quiet we stop() so onend runs once with the full phrase.
   recognition.onresult = async (e) => {
     if (voiceResultDone) return;
 
-    let transcript = '';
     if (IS_MOBILE) {
       for (let i = e.resultIndex; i < e.results.length; i++) {
         if (e.results[i].isFinal) {
-          transcript += e.results[i][0].transcript;
+          mobileSpeechBuffer += e.results[i][0].transcript;
         }
       }
-      transcript = transcript.trim();
-      if (!transcript) return;
-    } else {
-      if (!e.results || !e.results.length || !e.results[0] || !e.results[0][0]) return;
-      transcript = String(e.results[0][0].transcript || '').trim();
-      if (!transcript) return;
+      clearTimeout(mobileSpeechTimer);
+      mobileSpeechTimer = setTimeout(() => {
+        mobileSpeechTimer = null;
+        try {
+          if (recognition) recognition.stop();
+        } catch (err) {}
+      }, 1650);
+      return;
     }
+
+    if (!e.results || !e.results.length || !e.results[0] || !e.results[0][0]) return;
+    const transcript = String(e.results[0][0].transcript || '').trim();
+    if (!transcript) return;
 
     voiceResultDone = true;
     try { recognition.stop(); } catch (err) {}
@@ -1114,6 +1228,9 @@ function startListening() {
   };
 
   recognition.onerror = (e) => {
+    clearTimeout(mobileSpeechTimer);
+    mobileSpeechTimer = null;
+    mobileSpeechBuffer = '';
     isListening = false;
     setOrbState('idle');
     let errMsg = 'Voice error: ' + e.error;
@@ -1133,8 +1250,21 @@ function startListening() {
     if (errMsg) toast(errMsg, 'error');
   };
 
-  recognition.onend = () => {
+  recognition.onend = async () => {
+    clearTimeout(mobileSpeechTimer);
+    mobileSpeechTimer = null;
     isListening = false;
+
+    if (IS_MOBILE && !voiceResultDone) {
+      const t = mobileSpeechBuffer.replace(/\s+/g, ' ').trim();
+      mobileSpeechBuffer = '';
+      if (t) {
+        voiceResultDone = true;
+        addVoiceLine('user', t);
+        document.getElementById('cinput').value = t;
+        await processVoiceQuery(t);
+      }
+    }
     if (!isSpeaking) setOrbState('idle');
   };
 
@@ -1147,14 +1277,26 @@ function startListening() {
   }
 }
 
-function stopListening() {
+function stopListening(opts = {}) {
+  const flush = opts.flushMobileBuffer === true;
   isListening = false;
+  clearTimeout(mobileSpeechTimer);
+  mobileSpeechTimer = null;
+  const buf = IS_MOBILE ? mobileSpeechBuffer.replace(/\s+/g, ' ').trim() : '';
+  mobileSpeechBuffer = '';
   if (recognition) {
     try { recognition.abort(); } catch(e) {}
     recognition = null;
   }
   flatWave();
   if (!isSpeaking) setOrbState('idle');
+  // User tapped STOP: commit buffered finals before debounce fires (not on overlay close).
+  if (flush && IS_MOBILE && buf && !voiceResultDone) {
+    voiceResultDone = true;
+    addVoiceLine('user', buf);
+    document.getElementById('cinput').value = buf;
+    processVoiceQuery(buf);
+  }
 }
 
 // ── VOICE TRANSCRIPT ──
