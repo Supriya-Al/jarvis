@@ -58,6 +58,14 @@ console.log(
   'GEMINI CLOUD STT (voice):',
   geminiKey ? 'AVAILABLE — uses same GEMINI_API_KEY' : 'OFF — set GEMINI_API_KEY'
 );
+const rfqSmtp = (process.env.RFQ_SMTP_USER || process.env.RFQ_FROM_EMAIL || '').trim();
+console.log(
+  'RFQ SMTP (supplier emails):',
+  rfqSmtp && (process.env.RFQ_SMTP_PASS || '').trim()
+    ? `CONFIGURED (${rfqSmtp})`
+    : 'OFF — set RFQ_SMTP_USER + RFQ_SMTP_PASS (Gmail App Password)'
+);
+console.log('RFQ UI: /rfq');
 console.log('===============================\n');
 
 // ─────────────────────────────────────────────
@@ -408,6 +416,17 @@ function normalizeAudioMime(mime) {
   return 'audio/webm';
 }
 
+const voiceEmailNorm = require('./public/voice-email-normalize.js');
+
+const STT_EMAIL_EXTRA = `
+EMAIL / ADDRESS RULES (critical for mobile voice):
+- When the user says an email: write standard form name@domain.com only.
+- Spoken "at" or "at the rate" → @ ; spoken "dot" → . ; keep all digits (e.g. v716, 123).
+- Examples: "master v 716 at gmail dot com" → master716@gmail.com
+- "john underscore smith at yahoo dot com" → john_smith@yahoo.com
+- Never output offensive mis-hearings in the local part; prefer sensible alphanumeric local parts.
+- Do not add spaces inside the email.`;
+
 const STT_TRANSCRIBE_PROMPT = `You are a speech-to-text engine. Transcribe the audio verbatim.
 
 Rules:
@@ -416,7 +435,7 @@ Rules:
 - Email addresses: use name@domain.com (spoken "at" → @, "dot" → .). Keep digits in addresses.
 - Do not invent words. If a fragment is unintelligible, write [unclear].`;
 
-async function transcribeAudioWithGemini(audioBase64, mimeType, langHint) {
+async function transcribeAudioWithGemini(audioBase64, mimeType, langHint, opts = {}) {
   const key = getGeminiApiKey();
   if (!key) return { error: 'GEMINI_API_KEY not configured' };
 
@@ -424,7 +443,11 @@ async function transcribeAudioWithGemini(audioBase64, mimeType, langHint) {
   const models = geminiModelsToTry(preferred);
   const mime = normalizeAudioMime(mimeType);
   const lang = String(langHint || 'en-IN').trim();
-  const userPart = STT_TRANSCRIBE_PROMPT + `\n\nBCP-47 language hint for the speaker: ${lang}`;
+  const emailHint = opts.emailHint !== false;
+  const userPart =
+    STT_TRANSCRIBE_PROMPT +
+    (emailHint ? STT_EMAIL_EXTRA : '') +
+    `\n\nBCP-47 language hint for the speaker: ${lang}`;
 
   const payload = {
     contents: [{
@@ -464,8 +487,10 @@ async function transcribeAudioWithGemini(audioBase64, mimeType, langHint) {
         if (mi < models.length - 1) continue;
         return { error: 'Empty transcription' };
       }
-      console.log('[Gemini STT] OK model=', model, '| chars=', text.length);
-      return { transcript: text, model };
+      const rawTranscript = text;
+      const normalized = voiceEmailNorm.normalizeVoiceEmailText(text);
+      console.log('[Gemini STT] OK model=', model, '| chars=', normalized.length);
+      return { transcript: normalized, rawTranscript, model };
     } catch (e) {
       console.error('[Gemini STT] failed model=', model, e.message);
       if (mi < models.length - 1) continue;
@@ -499,18 +524,23 @@ app.get('/api/stt/status', (req, res) => {
 
 app.post('/api/stt/transcribe', async (req, res) => {
   try {
-    const { audio, mimeType, lang } = req.body || {};
+    const { audio, mimeType, lang, emailHint } = req.body || {};
     if (!audio || typeof audio !== 'string') {
       return res.status(400).json({ error: 'Missing audio (base64)' });
     }
     if (audio.length > 12_000_000) {
       return res.status(413).json({ error: 'Audio too large — speak shorter (under ~45s)' });
     }
-    const result = await transcribeAudioWithGemini(audio, mimeType, lang);
+    const result = await transcribeAudioWithGemini(audio, mimeType, lang, { emailHint: emailHint !== false });
     if (result.error) {
       return res.status(502).json({ error: result.error });
     }
-    res.json({ transcript: result.transcript, provider: 'gemini', model: result.model });
+    res.json({
+      transcript: result.transcript,
+      rawTranscript: result.rawTranscript || result.transcript,
+      provider: 'gemini',
+      model: result.model
+    });
   } catch (e) {
     console.error('[stt/transcribe]', e.message);
     res.status(500).json({ error: e.message });
@@ -871,8 +901,7 @@ function normalizeSpokenEmail(raw) {
 }
 
 function extractEmailFromText(text) {
-  const m = String(text || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
-  return m ? fixCommonEmailTypos(m[0]) : null;
+  return voiceEmailNorm.extractEmailFromText(text) || null;
 }
 
 /** Prefer contact name from "send mail to Krishna …" */
@@ -1627,6 +1656,13 @@ setInterval(() => {
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
+
+// ─────────────────────────────────────────────
+// SUPPLIER RFQ PIPELINE (separate from personal Gmail chat/calendar)
+// ─────────────────────────────────────────────
+
+const { registerRfqRoutes } = require('./rfq/rfq-routes');
+registerRfqRoutes(app, { callGemini });
 
 // ─────────────────────────────────────────────
 // START SERVER

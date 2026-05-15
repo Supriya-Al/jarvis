@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JARVIS — Supplier RFQ</title>
+  <style>
+    :root { --bg:#0a0e17; --card:#121a2a; --accent:#00d4ff; --text:#e8f0ff; --muted:#8ba3c7; --ok:#3dd68c; --warn:#ffb020; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+    header { padding: 16px 20px; border-bottom: 1px solid #1e2d45; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+    header h1 { margin:0; font-size: 1.1rem; letter-spacing: .12em; color: var(--accent); }
+    a { color: var(--accent); }
+    main { max-width: 960px; margin: 0 auto; padding: 20px; }
+    .card { background: var(--card); border: 1px solid #1e2d45; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    label { display: block; font-size: .75rem; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: .06em; }
+    textarea, input { width: 100%; background: #0d1422; border: 1px solid #2a3f5f; color: var(--text); border-radius: 8px; padding: 12px; font-size: 1rem; }
+    textarea { min-height: 120px; resize: vertical; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    button { background: linear-gradient(135deg, #0077aa, #00d4ff); border: none; color: #001018; font-weight: 700; padding: 12px 18px; border-radius: 8px; cursor: pointer; letter-spacing: .04em; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.secondary { background: #1e2d45; color: var(--text); }
+    .status { font-size: .85rem; color: var(--muted); margin-top: 8px; }
+    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: .72rem; margin-right: 6px; }
+    .pill.ok { background: rgba(61,214,140,.15); color: var(--ok); }
+    .pill.bad { background: rgba(255,80,80,.12); color: #ff6b6b; }
+    table { width: 100%; border-collapse: collapse; font-size: .85rem; margin-top: 12px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #1e2d45; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    .log { font-family: ui-monospace, monospace; font-size: .78rem; color: var(--muted); white-space: pre-wrap; max-height: 200px; overflow: auto; }
+    .setup ol { margin: 8px 0 0 18px; color: var(--muted); line-height: 1.6; }
+    .setup code { background: #0d1422; padding: 2px 6px; border-radius: 4px; color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SUPPLIER RFQ PIPELINE</h1>
+    <div>
+      <a href="/">← Main JARVIS</a>
+    </div>
+  </header>
+  <main>
+    <div class="card setup">
+      <strong>Gmail App Password (demojarvis3@gmail.com)</strong>
+      <ol>
+        <li>Sign in to Google → <strong>Account → Security → 2-Step Verification</strong> (must be ON).</li>
+        <li>Search <strong>App passwords</strong> → Create → Mail → Other name: <code>JARVIS RFQ</code>.</li>
+        <li>Copy the 16-character password into <code>.env</code>: <code>RFQ_SMTP_PASS=xxxx xxxx xxxx xxxx</code> (no spaces).</li>
+        <li>Set <code>RFQ_SMTP_USER=demojarvis3@gmail.com</code> and restart <code>npm start</code>.</li>
+      </ol>
+      <p class="status" id="cfg-status">Checking configuration…</p>
+    </div>
+
+    <div class="card">
+      <label>Your request (voice or type)</label>
+      <textarea id="rfq-input" placeholder="Example: I am looking for water bottle distributors and sellers. My brand Aquanity, 50 units, budget in dollars and INR both."></textarea>
+      <div class="row">
+        <button type="button" id="btn-run">1. RUN PIPELINE (search → filter → top 10 → top 5)</button>
+        <button type="button" class="secondary" id="btn-send" disabled>2. SEND RFQ EMAILS (top 5 with email)</button>
+      </div>
+      <p class="status" id="run-status"></p>
+    </div>
+
+    <div class="card" id="intent-card" style="display:none">
+      <strong>Parsed intent</strong>
+      <pre id="intent-json" class="log"></pre>
+    </div>
+
+    <div class="card" id="top10-card" style="display:none">
+      <strong>Top 10 suppliers</strong>
+      <table><thead><tr><th>Score</th><th>Platform</th><th>Name</th><th>Email</th><th>Link</th></tr></thead><tbody id="top10-body"></tbody></table>
+    </div>
+
+    <div class="card" id="top5-card" style="display:none">
+      <strong>Top 5 (RFQ will be sent to these if email found)</strong>
+      <table><thead><tr><th>Score</th><th>Platform</th><th>Name</th><th>Email</th></tr></thead><tbody id="top5-body"></tbody></table>
+    </div>
+
+    <div class="card">
+      <strong>Activity log</strong>
+      <div id="log" class="log"></div>
+    </div>
+  </main>
+  <script>
+    let campaignId = null;
+
+    function log(msg) {
+      const el = document.getElementById('log');
+      el.textContent = new Date().toLocaleTimeString() + ' — ' + msg + '\n' + el.textContent;
+    }
+
+    function esc(s) {
+      const d = document.createElement('div');
+      d.textContent = s == null ? '' : String(s);
+      return d.innerHTML;
+    }
+
+    function renderTable(bodyId, rows) {
+      const body = document.getElementById(bodyId);
+      body.innerHTML = rows.map((s) =>
+        `<tr>
+          <td>${esc(s.trustScore ?? '—')}</td>
+          <td>${esc(s.platformName || s.platform)}</td>
+          <td>${esc(s.name)}</td>
+          <td>${s.email ? esc(s.email) : '<span style="color:#ff6b6b">not found</span>'}</td>
+          ${bodyId === 'top10-body' ? `<td><a href="${esc(s.url)}" target="_blank" rel="noopener">open</a></td>` : ''}
+        </tr>`
+      ).join('');
+    }
+
+    async function loadStatus() {
+      const r = await fetch('/api/rfq/status');
+      const d = await r.json();
+      const el = document.getElementById('cfg-status');
+      el.innerHTML = [
+        d.geminiConfigured ? '<span class="pill ok">Gemini</span>' : '<span class="pill bad">Gemini missing</span>',
+        d.searchConfigured ? '<span class="pill ok">Google Search</span>' : '<span class="pill bad">Search API missing</span>',
+        d.smtpConfigured ? '<span class="pill ok">SMTP ' + esc(d.smtpUser) + '</span>' : '<span class="pill bad">SMTP not set</span>'
+      ].join(' ');
+    }
+
+    document.getElementById('btn-run').addEventListener('click', async () => {
+      const message = document.getElementById('rfq-input').value.trim();
+      if (!message) return alert('Enter your product / distributor request.');
+      const btn = document.getElementById('btn-run');
+      const st = document.getElementById('run-status');
+      btn.disabled = true;
+      st.textContent = 'Running… search platforms, extract emails, AI filter (1–3 min).';
+      log('Pipeline started');
+      try {
+        const r = await fetch('/api/rfq/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message })
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Pipeline failed');
+        campaignId = d.campaignId;
+        document.getElementById('intent-card').style.display = 'block';
+        document.getElementById('intent-json').textContent = JSON.stringify(d.intent, null, 2);
+        document.getElementById('top10-card').style.display = 'block';
+        document.getElementById('top5-card').style.display = 'block';
+        renderTable('top10-body', d.top10 || []);
+        renderTable('top5-body', d.top5 || []);
+        const withEmail = (d.top5 || []).filter((s) => s.email).length;
+        st.textContent = `Done. Discovered ${d.counts?.discovered || 0}, emails found: ${d.counts?.withEmail || 0}. Top 5 with email: ${withEmail}.`;
+        if ((d.warnings || []).length) log('Warnings: ' + d.warnings.join('; '));
+        document.getElementById('btn-send').disabled = withEmail === 0;
+        log('Campaign ' + campaignId + ' ready');
+      } catch (e) {
+        st.textContent = 'Error: ' + e.message;
+        log('Error: ' + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btn-send').addEventListener('click', async () => {
+      if (!campaignId) return;
+      if (!confirm('Send RFQ emails to all top-5 suppliers that have an email address?')) return;
+      const btn = document.getElementById('btn-send');
+      btn.disabled = true;
+      log('Sending RFQ emails…');
+      try {
+        const r = await fetch('/api/rfq/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ campaignId, useTop5: true })
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'Send failed');
+        log(`Sent: ${d.sent}, failed: ${d.failed}`);
+        (d.results || []).forEach((x) => log((x.ok ? 'OK' : 'FAIL') + ' ' + x.email + ' — ' + (x.error || x.messageId || '')));
+        document.getElementById('run-status').textContent = `RFQ emails sent: ${d.sent} ok, ${d.failed} failed.`;
+      } catch (e) {
+        log('Send error: ' + e.message);
+        alert(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    const params = new URLSearchParams(location.search);
+    if (params.get('q')) document.getElementById('rfq-input').value = params.get('q');
+    loadStatus();
+  </script>
+</body>
+</html>

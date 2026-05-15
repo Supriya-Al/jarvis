@@ -1,0 +1,433 @@
+const fs = require('fs');
+const path = require('path');
+const axios = require('axios');
+const nodemailer = require('nodemailer');
+
+const PLATFORMS = [
+  { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
+  { id: 'alibaba', name: 'Alibaba', site: 'alibaba.com' },
+  { id: 'made-in-china', name: 'Made-in-China', site: 'made-in-china.com' }
+];
+
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const DB_PATH = path.join(DATA_DIR, 'rfq-campaigns.json');
+
+const JUNK_EMAIL_RE =
+  /^(noreply|no-reply|donotreply|support@facebook|mailer-daemon|postmaster|admin@example|test@|.*@sentry\.|.*@google\.com$)/i;
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+function readDb() {
+  ensureDataDir();
+  if (!fs.existsSync(DB_PATH)) return { campaigns: [] };
+  try {
+    return JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+  } catch {
+    return { campaigns: [] };
+  }
+}
+
+function writeDb(db) {
+  ensureDataDir();
+  fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
+}
+
+function saveCampaign(campaign) {
+  const db = readDb();
+  db.campaigns.unshift(campaign);
+  db.campaigns = db.campaigns.slice(0, 50);
+  writeDb(db);
+  return campaign;
+}
+
+function updateCampaign(campaign) {
+  const db = readDb();
+  const idx = db.campaigns.findIndex((c) => c.id === campaign.id);
+  if (idx >= 0) db.campaigns[idx] = campaign;
+  else db.campaigns.unshift(campaign);
+  writeDb(db);
+  return campaign;
+}
+
+function getSmtpConfig() {
+  const user = (process.env.RFQ_SMTP_USER || process.env.RFQ_FROM_EMAIL || '').trim();
+  const pass = (process.env.RFQ_SMTP_PASS || process.env.RFQ_SMTP_APP_PASSWORD || '').trim();
+  return {
+    host: (process.env.RFQ_SMTP_HOST || 'smtp.gmail.com').trim(),
+    port: Number(process.env.RFQ_SMTP_PORT || 587),
+    secure: String(process.env.RFQ_SMTP_SECURE || 'false') === 'true',
+    user,
+    pass,
+    from: (process.env.RFQ_FROM_EMAIL || user).trim(),
+    fromName: (process.env.RFQ_FROM_NAME || 'JARVIS RFQ').trim()
+  };
+}
+
+function smtpReady() {
+  const c = getSmtpConfig();
+  return !!(c.user && c.pass && c.from);
+}
+
+async function googleSearchItems(query, num = 8) {
+  const key = (process.env.GOOGLE_SEARCH_API_KEY || '').trim();
+  const cx = (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim();
+  if (!key || !cx) return [];
+  const q = String(query || '').trim().slice(0, 240);
+  if (!q) return [];
+  try {
+    const { data } = await axios.get('https://www.googleapis.com/customsearch/v1', {
+      params: { key, cx, q, num: Math.min(Math.max(num, 1), 10) },
+      timeout: 15000
+    });
+    return (data.items || []).map((it) => ({
+      title: it.title || '',
+      link: it.link || '',
+      snippet: (it.snippet || '').replace(/\s+/g, ' ').trim()
+    }));
+  } catch (e) {
+    console.error('[RFQ] Custom Search:', e.response?.data?.error?.message || e.message);
+    return [];
+  }
+}
+
+function extractEmailsFromHtml(html) {
+  const found = new Set();
+  const re = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const e = m[0].toLowerCase();
+    if (e.length > 80 || e.includes('..')) continue;
+    if (JUNK_EMAIL_RE.test(e)) continue;
+    if (/\.(png|jpg|gif|svg|webp)$/i.test(e.split('@')[1] || '')) continue;
+    found.add(e);
+  }
+  return [...found];
+}
+
+async function fetchPageEmails(url) {
+  try {
+    const res = await axios.get(url, {
+      timeout: 12000,
+      maxRedirects: 4,
+      maxContentLength: 600000,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml'
+      },
+      validateStatus: (s) => s >= 200 && s < 400
+    });
+    const html = typeof res.data === 'string' ? res.data : '';
+    return extractEmailsFromHtml(html);
+  } catch {
+    return [];
+  }
+}
+
+function parseJsonFromAi(text) {
+  const raw = String(text || '').trim();
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
+  const body = fenced ? fenced[1].trim() : raw;
+  const start = body.indexOf('{');
+  const end = body.lastIndexOf('}');
+  if (start === -1 || end === -1) throw new Error('No JSON in AI response');
+  return JSON.parse(body.slice(start, end + 1));
+}
+
+function buildSearchQueries(intent) {
+  const product = intent.product || 'water bottles';
+  const brand = intent.brand ? ` ${intent.brand}` : '';
+  const regions = (intent.regions || ['India', 'China']).join(' ');
+  const base = `${product}${brand} distributor supplier MOQ`;
+  return PLATFORMS.map((p) => ({
+    platform: p.id,
+    platformName: p.name,
+    query: `site:${p.site} ${base} ${regions} contact email`
+  }));
+}
+
+async function parseUserIntent(userMessage, callGeminiJson) {
+  const system = `You extract B2B sourcing intent from the user message. Return ONLY valid JSON:
+{
+  "product": "short product name",
+  "brand": "brand name or null",
+  "quantity": number or null,
+  "quantityUnit": "units" or "pieces" etc,
+  "budgetUsd": number or null,
+  "budgetInr": number or null,
+  "regions": ["India","China"],
+  "notes": "any extra requirements"
+}
+Parse typos (e.g. aquanity -> quantity context, bidget -> budget).`;
+  const data = await callGeminiJson(userMessage, system);
+  return {
+    product: data.product || 'water bottles',
+    brand: data.brand || null,
+    quantity: data.quantity ?? null,
+    quantityUnit: data.quantityUnit || 'units',
+    budgetUsd: data.budgetUsd ?? null,
+    budgetInr: data.budgetInr ?? null,
+    regions: Array.isArray(data.regions) && data.regions.length ? data.regions : ['India', 'China'],
+    notes: data.notes || '',
+    rawMessage: userMessage
+  };
+}
+
+async function searchSuppliers(intent) {
+  const queries = buildSearchQueries(intent);
+  const seenLinks = new Set();
+  const suppliers = [];
+
+  for (const { platform, platformName, query } of queries) {
+    const items = await googleSearchItems(query, 8);
+    for (const it of items) {
+      if (!it.link || seenLinks.has(it.link)) continue;
+      seenLinks.add(it.link);
+      suppliers.push({
+        id: `${platform}-${suppliers.length}-${Date.now()}`,
+        platform,
+        platformName,
+        name: it.title.slice(0, 200),
+        url: it.link,
+        snippet: it.snippet,
+        email: null,
+        emailsFound: [],
+        moq: null,
+        priceHint: null,
+        rating: null,
+        responseRate: null,
+        trustScore: null,
+        filtered: false,
+        filterReason: null
+      });
+    }
+  }
+  return suppliers;
+}
+
+async function enrichSuppliersWithEmails(suppliers, limit = 20) {
+  let fetched = 0;
+  for (const s of suppliers) {
+    if (fetched >= limit) break;
+    const emails = await fetchPageEmails(s.url);
+    s.emailsFound = emails;
+    s.email = emails[0] || null;
+    if (emails.length) fetched++;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return suppliers;
+}
+
+async function aiFilterAndScore(suppliers, intent, callGeminiJson) {
+  const batch = suppliers.slice(0, 35).map((s, i) => ({
+    i,
+    name: s.name,
+    platform: s.platformName,
+    url: s.url,
+    snippet: s.snippet,
+    email: s.email,
+    hasEmail: !!s.email
+  }));
+
+  const system = `You score B2B suppliers for a sourcing campaign. Return ONLY JSON:
+{
+  "suppliers": [
+    {
+      "i": 0,
+      "trustScore": 0-100,
+      "keep": true,
+      "filterReason": "short reason if keep=false",
+      "moq": "text or null",
+      "priceHint": "text or null",
+      "rating": "text or null",
+      "responseRate": "text or null"
+    }
+  ]
+}
+Mark keep=false for obvious spam, unrelated retail, or fake listings. Prefer suppliers with contact emails. Product: ${intent.product}; qty: ${intent.quantity || 'unspecified'}; budget USD ${intent.budgetUsd || 'n/a'} INR ${intent.budgetInr || 'n/a'}.`;
+
+  const data = await callGeminiJson(JSON.stringify({ intent, suppliers: batch }), system);
+  const scores = data.suppliers || [];
+  for (const row of scores) {
+    const s = suppliers[row.i];
+    if (!s) continue;
+    s.trustScore = Number(row.trustScore) || 0;
+    s.filtered = row.keep === false;
+    s.filterReason = row.filterReason || null;
+    s.moq = row.moq || s.moq;
+    s.priceHint = row.priceHint || s.priceHint;
+    s.rating = row.rating || s.rating;
+    s.responseRate = row.responseRate || s.responseRate;
+  }
+  for (const s of suppliers) {
+    if (s.trustScore == null) s.trustScore = s.email ? 45 : 25;
+    if (!s.email) {
+      s.trustScore = Math.min(s.trustScore, 40);
+    }
+  }
+  return suppliers;
+}
+
+function selectTopN(suppliers, n, requireKeep = true) {
+  const pool = suppliers
+    .filter((s) => (requireKeep ? !s.filtered : true))
+    .sort((a, b) => (b.trustScore || 0) - (a.trustScore || 0));
+  return pool.slice(0, n);
+}
+
+function buildRfqEmail(intent, supplier) {
+  const qty =
+    intent.quantity != null
+      ? `${intent.quantity} ${intent.quantityUnit || 'units'}`
+      : 'to be confirmed';
+  const budgetParts = [];
+  if (intent.budgetUsd != null) budgetParts.push(`USD ${intent.budgetUsd}`);
+  if (intent.budgetInr != null) budgetParts.push(`INR ${intent.budgetInr}`);
+  const budget = budgetParts.length ? budgetParts.join(' / ') : 'Please quote your best price';
+
+  const subject = `RFQ: ${intent.product}${intent.brand ? ` (${intent.brand})` : ''} — ${qty}`;
+  const body = `Dear Supplier,
+
+We are sourcing ${intent.product}${intent.brand ? ` (brand: ${intent.brand})` : ''} for commercial distribution.
+
+Requested quantity: ${qty}
+Target budget: ${budget}
+Regions of interest: ${(intent.regions || []).join(', ')}
+
+Please reply with:
+- Unit price (USD and INR if possible)
+- MOQ
+- Lead time / delivery
+- Shipping terms (FOB/CIF etc.)
+- Payment terms
+
+${intent.notes ? `Notes: ${intent.notes}\n\n` : ''}Reference listing: ${supplier.url}
+
+Best regards,
+${getSmtpConfig().fromName}
+${getSmtpConfig().from}
+`;
+
+  return { subject, body };
+}
+
+async function sendRfqViaSmtp(suppliers, intent) {
+  const cfg = getSmtpConfig();
+  if (!cfg.user || !cfg.pass) {
+    throw new Error('RFQ SMTP not configured. Set RFQ_SMTP_USER and RFQ_SMTP_PASS (Gmail App Password) in .env');
+  }
+
+  const transporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: { user: cfg.user, pass: cfg.pass }
+  });
+
+  const withEmail = suppliers.filter((s) => s.email);
+  const results = [];
+
+  for (const s of withEmail) {
+    const { subject, body } = buildRfqEmail(intent, s);
+    try {
+      const info = await transporter.sendMail({
+        from: `"${cfg.fromName}" <${cfg.from}>`,
+        to: s.email,
+        replyTo: cfg.from,
+        subject,
+        text: body
+      });
+      results.push({
+        supplierId: s.id,
+        name: s.name,
+        email: s.email,
+        ok: true,
+        messageId: info.messageId
+      });
+      s.rfqSentAt = new Date().toISOString();
+      await new Promise((r) => setTimeout(r, 1200));
+    } catch (e) {
+      results.push({
+        supplierId: s.id,
+        name: s.name,
+        email: s.email,
+        ok: false,
+        error: e.message
+      });
+    }
+  }
+
+  return { sent: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).length, results };
+}
+
+function isRfqIntent(text) {
+  const t = String(text || '').toLowerCase();
+  return (
+    /\b(rfq|request for quotation|sourcing|source suppliers?)\b/i.test(t) ||
+    /\b(looking for|find|search for).{0,40}\b(distribut(or|ion)|seller|supplier|manufacturer|wholesale)\b/i.test(t) ||
+    /\b(distribut(or|ion)|seller|supplier).{0,50}\b(bottle|water|pet|packaging)\b/i.test(t) ||
+    /\b(bottle|water bottle|pet bottle).{0,50}\b(distribut|seller|supplier|indiamart|alibaba)\b/i.test(t) ||
+    /\b(indiamart|alibaba|made.in.china)\b/i.test(t)
+  );
+}
+
+async function runRfqPipeline(userMessage, callGeminiJson) {
+  const warnings = [];
+  if (!getGeminiApiKeyFromEnv()) warnings.push('GEMINI_API_KEY missing — AI steps may fail.');
+  if (!(process.env.GOOGLE_SEARCH_API_KEY || '').trim()) {
+    warnings.push('GOOGLE_SEARCH_API_KEY missing — platform search disabled.');
+  }
+
+  const intent = await parseUserIntent(userMessage, callGeminiJson);
+  let suppliers = await searchSuppliers(intent);
+  if (!suppliers.length) {
+    warnings.push('No search results. Check Google Custom Search API keys.');
+  }
+
+  suppliers = await enrichSuppliersWithEmails(suppliers, 18);
+  suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
+
+  const top10 = selectTopN(suppliers, 10, true);
+  const top5 = selectTopN(top10, 5, false);
+
+  const campaign = {
+    id: `rfq-${Date.now()}`,
+    createdAt: new Date().toISOString(),
+    intent,
+    userMessage,
+    warnings,
+    counts: {
+      discovered: suppliers.length,
+      withEmail: suppliers.filter((s) => s.email).length,
+      top10: top10.length,
+      top5: top5.length
+    },
+    top10,
+    top5,
+    allSuppliers: suppliers,
+    emailsSent: false
+  };
+
+  saveCampaign(campaign);
+  return campaign;
+}
+
+function getGeminiApiKeyFromEnv() {
+  return (process.env.GEMINI_API_KEY || '').trim();
+}
+
+module.exports = {
+  PLATFORMS,
+  isRfqIntent,
+  smtpReady,
+  getSmtpConfig,
+  parseJsonFromAi,
+  runRfqPipeline,
+  sendRfqViaSmtp,
+  readDb,
+  writeDb,
+  updateCampaign,
+  getCampaign: (id) => readDb().campaigns.find((c) => c.id === id)
+};

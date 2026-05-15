@@ -841,6 +841,7 @@ header{
   </div>
 </div>
 
+<script src="/voice-email-normalize.js"></script>
 <script>
 // ══════════════════════════════════════
 // VOICE CAPABILITY DETECTION
@@ -1007,8 +1008,9 @@ let voiceResultDone = false;
 let mobileSpeechBuffer = '';
 let mobileSpeechTimer = null;
 /** Mobile: wait longer before cutting off; short junk fragments wait even longer */
-const MOBILE_SR_PAUSE_MS = 3000;
-const MOBILE_SR_PAUSE_SHORT_MS = 4500;
+const MOBILE_SR_PAUSE_MS = 3500;
+const MOBILE_SR_PAUSE_SHORT_MS = 5000;
+const MOBILE_SR_PAUSE_EMAIL_MS = 6500;
 let pendingEmailSendAction = null;
 /** Gemini cloud STT (records mic → server transcribes) — much better than browser STT */
 let cloudSttAvailable = false;
@@ -1038,15 +1040,10 @@ function voiceDebugLog(msg) {
 }
 
 function scoreSpeechAlternative(text) {
+  if (window.JarvisVoiceEmail) return JarvisVoiceEmail.scoreSpeechAlternative(text);
   const s = String(text || '').trim();
   if (!s) return -999;
-  let score = s.length;
-  if (/@/.test(s)) score += 80;
-  if (/\b\w+\s+at\s+[\w.-]+\.[a-z]{2,}\b/i.test(s)) score += 40;
-  if (/gmail\.com|yahoo\.com|outlook\.com/i.test(s)) score += 25;
-  if (/\b(masturb|masterb|fuck|shit)\w*\s+(gmail|at)\b/i.test(s)) score -= 120;
-  if (/\d{3,}/.test(s)) score += 15;
-  return score;
+  return s.length;
 }
 
 function pickBestFromSpeechResult(result) {
@@ -1071,7 +1068,21 @@ function looksLikeSendEmailIntent(s) {
 }
 
 function hasPlausibleEmail(s) {
-  return /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(String(s || ''));
+  return window.JarvisVoiceEmail
+    ? JarvisVoiceEmail.hasPlausibleEmail(s)
+    : /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(String(s || ''));
+}
+
+function looksLikeEmailInProgress(s) {
+  return window.JarvisVoiceEmail
+    ? JarvisVoiceEmail.looksLikeEmailInProgress(s)
+    : hasPlausibleEmail(s);
+}
+
+function mobileSpeechPauseMs(buf) {
+  if (looksLikeEmailInProgress(buf) && !hasPlausibleEmail(buf)) return MOBILE_SR_PAUSE_EMAIL_MS;
+  if (mobileBufferTooShort(buf)) return MOBILE_SR_PAUSE_SHORT_MS;
+  return MOBILE_SR_PAUSE_MS;
 }
 
 function needsVoiceConfirm(raw, normalized) {
@@ -1081,6 +1092,7 @@ function needsVoiceConfirm(raw, normalized) {
   if (/\b(read|show|list|check|open)\b.*\b(email|mail|inbox)\b/i.test(n) ||
       /\b(read|show|list|check|open)\b.*\b(email|mail|inbox)\b/i.test(r)) return false;
   const emailish = hasPlausibleEmail(n) || hasPlausibleEmail(r) ||
+    looksLikeEmailInProgress(r + ' ' + n) ||
     /\b(at|dot)\b.*\b(gmail|yahoo|hotmail|outlook)\b/i.test(r + ' ' + n) ||
     /\bgmail\.com\b/i.test(r + ' ' + n);
   const sending = /\b(send|compose|write|transmit)\b/i.test(n + ' ' + r) ||
@@ -1112,7 +1124,7 @@ function mobileBufferTooShort(t) {
 function scheduleMobileSpeechStop() {
   clearTimeout(mobileSpeechTimer);
   const buf = mobileSpeechBuffer.replace(/\s+/g, ' ').trim();
-  const delay = mobileBufferTooShort(buf) ? MOBILE_SR_PAUSE_SHORT_MS : MOBILE_SR_PAUSE_MS;
+  const delay = mobileSpeechPauseMs(buf);
   mobileSpeechTimer = setTimeout(() => {
     mobileSpeechTimer = null;
     try {
@@ -1137,17 +1149,15 @@ function hideEmailSendConfirm() {
 }
 
 function fixEmailTypos(email) {
-  let e = String(email || '').toLowerCase().trim();
-  e = e.replace(/@ogmail\.com$/i, '@gmail.com');
-  e = e.replace(/@gmial\.com$/i, '@gmail.com');
-  e = e.replace(/@gmai\.com$/i, '@gmail.com');
-  e = e.replace(/@gamil\.com$/i, '@gmail.com');
-  return e;
+  return window.JarvisVoiceEmail
+    ? JarvisVoiceEmail.fixCommonEmailTypos(email)
+    : String(email || '').toLowerCase().trim();
 }
 
 function extractEmailFromText(s) {
-  const m = String(s || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
-  return m ? fixEmailTypos(m[0]) : '';
+  return window.JarvisVoiceEmail
+    ? (JarvisVoiceEmail.extractEmailFromText(s) || '')
+    : '';
 }
 
 function showVoiceConfirm(raw, normalized) {
@@ -1163,6 +1173,14 @@ function showVoiceConfirm(raw, normalized) {
       : 'Heard: <strong>' + escapeHtml(r) + '</strong>';
   }
   edit.value = n;
+  const extracted = extractEmailFromText(n) || extractEmailFromText(r);
+  if (extracted) {
+    edit.value = n.includes(extracted) ? n : (n + (n ? ' ' : '') + extracted).trim();
+    edit.setAttribute('inputmode', 'email');
+    edit.setAttribute('autocomplete', 'email');
+  } else {
+    edit.removeAttribute('inputmode');
+  }
   panel.classList.add('show');
   setOrbState('idle');
   voiceDebugLog('confirm: raw=' + r.slice(0, 100));
@@ -1220,7 +1238,9 @@ window.addEventListener('DOMContentLoaded', () => {
     .then((d) => {
       cloudSttAvailable = !!d.available;
       try {
-        useCloudStt = cloudSttAvailable && localStorage.getItem('jarvis_cloud_stt') !== '0';
+        const off = localStorage.getItem('jarvis_cloud_stt') === '0';
+        useCloudStt = cloudSttAvailable && (!off || IS_MOBILE);
+        if (IS_MOBILE && cloudSttAvailable) useCloudStt = true;
       } catch (e) {
         useCloudStt = cloudSttAvailable;
       }
@@ -1545,7 +1565,7 @@ async function finalizeCloudRecording() {
     return;
   }
   const blob = new Blob(chunks, { type: cloudRecordingMime });
-  if (blob.size < 600) {
+  if (blob.size < 500) {
     toast('Recording too short. Speak your full message, sir.', 'info');
     voiceResultDone = false;
     setOrbState('idle');
@@ -1562,15 +1582,19 @@ async function finalizeCloudRecording() {
       body: JSON.stringify({
         audio: base64,
         mimeType: cloudRecordingMime,
-        lang: voiceRecognitionLang
+        lang: voiceRecognitionLang,
+        emailHint: true
       })
     });
     const d = await r.json();
     if (!r.ok || !d.transcript) {
       throw new Error(d.error || 'Transcription failed');
     }
-    voiceDebugLog('Gemini STT: ' + d.transcript);
-    await commitVoiceUserText(d.transcript);
+    const heard = d.rawTranscript || d.transcript;
+    const best = d.transcript || heard;
+    voiceDebugLog('Gemini STT raw: ' + heard);
+    voiceDebugLog('Gemini STT norm: ' + best);
+    await commitVoiceUserText(best, heard);
   } catch (e) {
     voiceResultDone = false;
     toast('Cloud STT failed: ' + (e.message || e) + '. Set GEMINI_API_KEY on server.', 'error');
@@ -1627,7 +1651,7 @@ function startListening() {
     recognition.continuous = false;
     recognition.interimResults = false;
   }
-  recognition.maxAlternatives = 3;
+  recognition.maxAlternatives = IS_MOBILE ? 5 : 3;
 
   recognition.onstart = () => {
     isListening = true;
@@ -1650,8 +1674,10 @@ function startListening() {
 
     if (IS_MOBILE) {
       for (let i = e.resultIndex; i < e.results.length; i++) {
+        const chunk = pickBestFromSpeechResult(e.results[i]);
+        if (!chunk) continue;
         if (e.results[i].isFinal) {
-          mobileSpeechBuffer += pickBestFromSpeechResult(e.results[i]);
+          mobileSpeechBuffer += (mobileSpeechBuffer ? ' ' : '') + chunk;
         }
       }
       scheduleMobileSpeechStop();
@@ -1900,88 +1926,8 @@ async function executePendingEmailSend() {
  */
 function normalizeVoiceTranscript(raw) {
   if (!raw || typeof raw !== 'string') return '';
-  let s = raw.trim().replace(/\s+/g, ' ');
-
-  let prev;
-  do {
-    prev = s;
-    s = s.replace(/\b([\w-]+)\s+dot\s+([\w-]+)\b/gi, '$1.$2');
-  } while (s !== prev);
-
-  const emailKeywordEn = /\b(send|email|e-mail|e\s*mail|mail|mails|message|messages|compose|write|wrote|transmit|recipient|address|contact|reply|forward|inbox|gmail|yahoo|hotmail|outlook|icloud|proton)\b/i;
-  const emailKeywordTa = /மின்னஞ்சல்|கடிதம்|அனுப்பு|அனுப்ப|மெயில்|இமெயில்|மின்னஞ்சலுக்கு/i;
-  const commonMailHost = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|icloud|protonmail|proton|live|msn|aol|zoho|gmx|me|mac)\./i;
-  const stopLocal = new Set([
-    'send', 'email', 'emails', 'mail', 'mails', 'to', 'a', 'an', 'the', 'me', 'please', 'can', 'you', 'i', 'id',
-    'want', 'need', 'needs', 'message', 'messages', 'write', 'writes', 'wrote', 'composed', 'compose', 'composition',
-    'transmission', 'sir', 'hey', 'hello', 'okay', 'ok', 'yes', 'no', 'uh', 'uhm', 'um', 'my', 'could', 'would',
-    'should', 'kindly', 'just', 'also', 'and', 'or', 'but', 'for', 'with', 'from', 'into', 'about', 'tell', 'ask',
-    'give', 'show', 'get', 'put', 'set', 'make', 'let', 'that', 'this', 'there', 'here', 'what', 'when', 'where',
-    'how', 'why', 'who', 'which', 'some', 'any', 'all', 'each', 'every', 'both', 'few', 'more', 'most', 'other',
-    'such', 'than', 'too', 'very', 'just', 'own', 'same', 'so', 'then', 'them', 'these', 'they', 'those', 'through',
-    'during', 'before', 'after', 'above', 'below', 'between', 'under', 'again', 'further', 'once'
-  ]);
-
-  while (true) {
-    const atDomainMatches = [...s.matchAll(/\s+at\s+([\w.-]+\.[a-z]{2,})\b/gi)];
-    if (!atDomainMatches.length) break;
-
-    let applied = false;
-    for (let mi = atDomainMatches.length - 1; mi >= 0; mi--) {
-      const m = atDomainMatches[mi];
-      const idx = m.index;
-      const domain = m[1];
-      const before = s.slice(0, idx).trimEnd();
-      const words = before.split(/\s+/);
-      const localBits = [];
-      for (let i = words.length - 1; i >= 0 && localBits.length < 20; i--) {
-        const rawW = words[i];
-        const alnum = rawW.replace(/[^a-z0-9]/gi, '');
-        if (!alnum) continue;
-        const lw = alnum.toLowerCase();
-        if (stopLocal.has(lw) && localBits.length > 0) break;
-        if (stopLocal.has(lw) && localBits.length === 0) continue;
-        localBits.unshift(rawW);
-      }
-      if (localBits.length === 0) continue;
-
-      const ctx = before.slice(Math.max(0, before.length - 220));
-      const hasEmailKeyword = emailKeywordEn.test(ctx) || emailKeywordTa.test(ctx);
-      const collapsed = localBits.map((x) => x.replace(/[^a-z0-9]/gi, '')).join('').toLowerCase();
-      const hostOk = commonMailHost.test(domain);
-      const hasDigit = /\d/.test(collapsed);
-      const singleToken = localBits.length === 1 && /^[a-z0-9._+-]{2,40}$/i.test(collapsed);
-
-      const allow =
-        hasEmailKeyword
-        || (hostOk && hasDigit)
-        || (hostOk && singleToken && collapsed.length >= 8)
-        || (hostOk && localBits.length <= 4 && collapsed.length <= 32 && hasDigit);
-
-      if (!allow) continue;
-
-      const localPhrase = localBits.join(' ');
-      const email = `${collapsed}@${domain.toLowerCase()}`;
-      const esc = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const next = s.replace(new RegExp(`${esc(localPhrase)}\\s+at\\s+${esc(domain)}`, 'i'), email);
-      if (next !== s) {
-        s = next;
-        applied = true;
-        break;
-      }
-    }
-    if (!applied) break;
-  }
-
-  s = s.replace(/\b([a-z][a-z0-9]{4,24})\s+(gmail\.com|googlemail\.com|yahoo\.com|hotmail\.com|outlook\.com)\b/gi, (m, local, dom) => {
-    if (/@/.test(s)) return m;
-    const cleaned = local.replace(/[^a-z0-9]/gi, '').toLowerCase();
-    if (cleaned.length < 5 || !/\d/.test(cleaned)) return m;
-    if (!emailKeywordEn.test(s) && !emailKeywordTa.test(s)) return m;
-    return cleaned + '@' + dom.toLowerCase();
-  });
-
-  return s.trim();
+  if (window.JarvisVoiceEmail) return JarvisVoiceEmail.normalizeVoiceEmailText(raw);
+  return raw.trim().replace(/\s+/g, ' ');
 }
 
 /** Match server-side detectMessageLanguage for SR hint */
@@ -2000,10 +1946,15 @@ function detectLangFromText(s) {
   return 'en';
 }
 
-async function commitVoiceUserText(raw) {
-  const r = String(raw || '').trim();
-  if (!r) return;
-  const text = normalizeVoiceTranscript(r);
+async function commitVoiceUserText(raw, rawTranscriptOptional) {
+  const r = String(rawTranscriptOptional != null ? rawTranscriptOptional : raw || '').trim();
+  const normalizedInput = String(raw || '').trim();
+  if (!r && !normalizedInput) return;
+  let text = normalizeVoiceTranscript(normalizedInput || r);
+  const extracted = extractEmailFromText(text) || extractEmailFromText(r);
+  if (extracted && !text.includes(extracted)) {
+    text = (text + ' ' + extracted).trim();
+  }
   voiceRecognitionLang = detectLangFromText(text) === 'ta' ? 'ta-IN' : 'en-IN';
   voiceDebugLog('raw: ' + r);
   voiceDebugLog('norm: ' + text);
@@ -2031,8 +1982,32 @@ function addVoiceLine(who, text) {
 }
 
 // ── PROCESS VOICE QUERY ──
+async function isSupplierRfqIntent(text) {
+  try {
+    const r = await fetch('/api/rfq/detect-intent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text })
+    });
+    const d = await r.json();
+    return !!d.isRfq;
+  } catch {
+    return /\b(distribut(or|ion)|seller|supplier|rfq|sourcing)\b/i.test(text) &&
+      /\b(bottle|water|aquanity|indiamart|alibaba)\b/i.test(text);
+  }
+}
+
 async function processVoiceQuery(text) {
   text = normalizeVoiceTranscript(String(text || '').trim());
+  if (await isSupplierRfqIntent(text)) {
+    setOrbState('idle');
+    addVoiceLine('jarvis', 'Opening supplier RFQ pipeline, sir. Review top suppliers and send RFQ emails there.');
+    speakReply('Opening supplier sourcing module, sir.', 'en');
+    setTimeout(() => {
+      location.href = '/rfq?q=' + encodeURIComponent(text);
+    }, 1200);
+    return;
+  }
   setOrbState('thinking');
   addMsg('user', text);
   const el = addMsg('jarvis', '', true);
