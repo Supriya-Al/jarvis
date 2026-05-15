@@ -434,6 +434,31 @@ header{
 .vo-btn.stop-spk:hover{border-color:var(--c);color:var(--c);}
 .vo-hint{font-size:8px;letter-spacing:1.5px;color:rgba(0,212,255,0.12);text-align:center;padding:0 16px;line-height:1.8;}
 
+/* Voice: confirm transcript before sending (fixes bad browser STT) */
+.vo-confirm{
+  display:none;width:100%;max-width:min(480px,100%);margin:0 auto 12px;
+  padding:12px;border:1px solid rgba(255,170,0,0.35);border-radius:8px;
+  background:rgba(255,170,0,0.06);
+}
+.vo-confirm.show{display:block;}
+.vo-confirm-lbl{font-size:9px;letter-spacing:2px;color:var(--a);margin-bottom:8px;}
+.vo-confirm-raw{font-size:10px;color:rgba(0,212,255,0.45);margin-bottom:8px;line-height:1.5;word-break:break-word;}
+.vo-confirm-raw strong{color:rgba(255,170,0,0.85);}
+.vo-confirm-edit{
+  width:100%;box-sizing:border-box;background:rgba(0,18,40,0.95);
+  border:1px solid rgba(0,212,255,0.25);border-radius:6px;color:var(--c);
+  font-family:'Share Tech Mono',monospace;font-size:12px;padding:10px 12px;
+  margin-bottom:10px;min-height:52px;
+}
+.vo-confirm-actions{display:flex;gap:8px;flex-wrap:wrap;}
+.vo-confirm-actions .vo-btn{flex:1;min-width:120px;}
+#vo-debug-log{
+  display:none;width:100%;max-width:min(480px,100%);margin:8px auto 0;
+  font-size:9px;line-height:1.45;color:rgba(0,212,255,0.35);max-height:100px;overflow-y:auto;
+  font-family:'Share Tech Mono',monospace;
+}
+#vo-debug-log.show{display:block;}
+
 /* HTTPS WARNING BANNER */
 #https-warning{
   display:none;
@@ -608,6 +633,16 @@ header{
 
     <div id="vo-status">CLICK ORB TO SPEAK</div>
 
+    <div id="vo-debug-log"></div>
+    <div id="vo-confirm" class="vo-confirm">
+      <div class="vo-confirm-lbl">VERIFY WHAT I HEARD (edit if wrong — especially email addresses)</div>
+      <div class="vo-confirm-raw" id="vo-confirm-raw"></div>
+      <input type="text" class="vo-confirm-edit" id="vo-confirm-edit" autocomplete="off" spellcheck="false" />
+      <div class="vo-confirm-actions">
+        <button type="button" class="vo-btn mic" id="vo-confirm-send">✓ SEND TO J.A.R.V.I.S.</button>
+        <button type="button" class="vo-btn stop-spk" id="vo-confirm-retry">↻ RE-LISTEN</button>
+      </div>
+    </div>
     <div class="vo-transcript-wrap" id="vo-transcript"></div>
   </div>
 
@@ -957,6 +992,110 @@ let mobileSpeechBuffer = '';
 let mobileSpeechTimer = null;
 /** Next Web Speech `lang` — follows last utterance script (Tamil vs English) */
 let voiceRecognitionLang = 'en-IN';
+const VOICE_DEBUG = (() => {
+  try {
+    return /(?:\?|&)voice_debug=1(?:&|$)/.test(location.search) || localStorage.getItem('jarvis_voice_debug') === '1';
+  } catch (e) { return false; }
+})();
+
+function voiceDebugLog(msg) {
+  if (!VOICE_DEBUG) return;
+  const el = document.getElementById('vo-debug-log');
+  if (!el) return;
+  el.classList.add('show');
+  const t = String(msg || '');
+  const prev = el.textContent || '';
+  el.textContent = prev ? prev + '\n' + t : t;
+  el.scrollTop = el.scrollHeight;
+}
+
+function scoreSpeechAlternative(text) {
+  const s = String(text || '').trim();
+  if (!s) return -999;
+  let score = s.length;
+  if (/@/.test(s)) score += 80;
+  if (/\b\w+\s+at\s+[\w.-]+\.[a-z]{2,}\b/i.test(s)) score += 40;
+  if (/gmail\.com|yahoo\.com|outlook\.com/i.test(s)) score += 25;
+  if (/\b(masturb|masterb|fuck|shit)\w*\s+(gmail|at)\b/i.test(s)) score -= 120;
+  if (/\d{3,}/.test(s)) score += 15;
+  return score;
+}
+
+function pickBestFromSpeechResult(result) {
+  if (!result || !result.length) return '';
+  let best = String(result[0].transcript || '').trim();
+  let bestScore = scoreSpeechAlternative(best);
+  for (let j = 1; j < result.length; j++) {
+    const alt = String(result[j].transcript || '').trim();
+    if (!alt) continue;
+    const sc = scoreSpeechAlternative(alt);
+    if (sc > bestScore) {
+      best = alt;
+      bestScore = sc;
+    }
+  }
+  return best;
+}
+
+function looksLikeSendEmailIntent(s) {
+  const t = String(s || '');
+  return /\b(send|email|e-mail|mail|compose|message)\b/i.test(t) || /மின்னஞ்சல்|அனுப்பு/i.test(t);
+}
+
+function hasPlausibleEmail(s) {
+  return /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(String(s || ''));
+}
+
+function needsVoiceConfirm(raw, normalized) {
+  const r = String(raw || '').trim();
+  const n = String(normalized || '').trim();
+  if (!r) return false;
+  if (!looksLikeSendEmailIntent(n) && !looksLikeSendEmailIntent(r)) return false;
+  if (hasPlausibleEmail(n)) return false;
+  if (r !== n) return true;
+  if (/\b(at|dot)\b.*\b(gmail|yahoo|hotmail|outlook)\b/i.test(r)) return true;
+  if (/\bgmail\.com\b/i.test(r) && !/@/.test(r)) return true;
+  return false;
+}
+
+function escapeHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function hideVoiceConfirm() {
+  const panel = document.getElementById('vo-confirm');
+  if (panel) panel.classList.remove('show');
+}
+
+function showVoiceConfirm(raw, normalized) {
+  const panel = document.getElementById('vo-confirm');
+  const rawEl = document.getElementById('vo-confirm-raw');
+  const edit = document.getElementById('vo-confirm-edit');
+  if (!panel || !edit) return false;
+  const r = String(raw || '').trim();
+  const n = String(normalized || r).trim();
+  if (rawEl) {
+    rawEl.innerHTML = r !== n
+      ? 'Heard: <strong>' + escapeHtml(r) + '</strong><br>Normalized: ' + escapeHtml(n)
+      : 'Heard: <strong>' + escapeHtml(r) + '</strong>';
+  }
+  edit.value = n;
+  panel.classList.add('show');
+  setOrbState('idle');
+  voiceDebugLog('confirm: raw=' + r.slice(0, 100));
+  return true;
+}
+
+async function submitVoiceConfirmed() {
+  const edit = document.getElementById('vo-confirm-edit');
+  const text = normalizeVoiceTranscript(String(edit?.value || '').trim());
+  hideVoiceConfirm();
+  voiceRecognitionLang = detectLangFromText(text) === 'ta' ? 'ta-IN' : 'en-IN';
+  addVoiceLine('user', text);
+  const inp = document.getElementById('cinput');
+  if (inp) inp.value = text;
+  await processVoiceQuery(text);
+}
 
 const synth = window.speechSynthesis;
 
@@ -976,6 +1115,14 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('vo-orb').addEventListener('click', handleOrbClick);
   document.getElementById('vo-mic-btn').addEventListener('click', handleMicBtnClick);
   document.getElementById('vo-stop-btn').addEventListener('click', stopSpeaking);
+  const voSend = document.getElementById('vo-confirm-send');
+  const voRetry = document.getElementById('vo-confirm-retry');
+  if (voSend) voSend.addEventListener('click', () => { void submitVoiceConfirmed(); });
+  if (voRetry) voRetry.addEventListener('click', () => {
+    hideVoiceConfirm();
+    voiceResultDone = false;
+    toggleListen();
+  });
 });
 
 // Wrap toggleListen in direct handlers so iOS sees a real user gesture
@@ -1119,6 +1266,7 @@ function openVoice() {
 function closeVoice() {
   stopListening({ flushMobileBuffer: false });
   stopSpeaking();
+  hideVoiceConfirm();
   document.getElementById('voice-overlay').classList.remove('open');
   document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
   const vs = document.getElementById('voice-status');
@@ -1223,7 +1371,7 @@ function startListening() {
     if (IS_MOBILE) {
       for (let i = e.resultIndex; i < e.results.length; i++) {
         if (e.results[i].isFinal) {
-          mobileSpeechBuffer += e.results[i][0].transcript;
+          mobileSpeechBuffer += pickBestFromSpeechResult(e.results[i]);
         }
       }
       clearTimeout(mobileSpeechTimer);
@@ -1237,7 +1385,7 @@ function startListening() {
     }
 
     if (!e.results || !e.results.length || !e.results[0] || !e.results[0][0]) return;
-    const transcript = String(e.results[0][0].transcript || '').trim();
+    const transcript = pickBestFromSpeechResult(e.results[0]);
     if (!transcript) return;
 
     voiceResultDone = true;
@@ -1401,6 +1549,14 @@ function normalizeVoiceTranscript(raw) {
     if (!applied) break;
   }
 
+  s = s.replace(/\b([a-z][a-z0-9]{4,24})\s+(gmail\.com|googlemail\.com|yahoo\.com|hotmail\.com|outlook\.com)\b/gi, (m, local, dom) => {
+    if (/@/.test(s)) return m;
+    const cleaned = local.replace(/[^a-z0-9]/gi, '').toLowerCase();
+    if (cleaned.length < 5 || !/\d/.test(cleaned)) return m;
+    if (!emailKeywordEn.test(s) && !emailKeywordTa.test(s)) return m;
+    return cleaned + '@' + dom.toLowerCase();
+  });
+
   return s.trim();
 }
 
@@ -1421,8 +1577,16 @@ function detectLangFromText(s) {
 }
 
 async function commitVoiceUserText(raw) {
-  const text = normalizeVoiceTranscript(raw);
+  const r = String(raw || '').trim();
+  if (!r) return;
+  const text = normalizeVoiceTranscript(r);
   voiceRecognitionLang = detectLangFromText(text) === 'ta' ? 'ta-IN' : 'en-IN';
+  voiceDebugLog('raw: ' + r);
+  voiceDebugLog('norm: ' + text);
+  if (needsVoiceConfirm(r, text)) {
+    if (showVoiceConfirm(r, text)) return;
+  }
+  hideVoiceConfirm();
   addVoiceLine('user', text);
   const inp = document.getElementById('cinput');
   if (inp) inp.value = text;
