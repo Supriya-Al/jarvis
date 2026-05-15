@@ -12,7 +12,8 @@ const {
   isRelevantSupplier,
   isJunkSupplierTitle,
   shouldFilterSupplier,
-  productSearchTerms
+  productSearchTerms,
+  snippetProductScore
 } = require('../lib/rfq-relevance');
 const { isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
 const {
@@ -286,11 +287,11 @@ async function searchSuppliersFromWeb(intent) {
     });
   }
   const relevant = suppliers.filter((s) => isRelevantSupplier(s, intent));
-  relevant.sort((a, b) => supplierSortRank(b) - supplierSortRank(a));
+  relevant.sort((a, b) => supplierSortRank(b, intent) - supplierSortRank(a, intent));
   return relevant;
 }
 
-function supplierSortRank(s) {
+function supplierSortRank(s, intent) {
   let score = 0;
   if (!isWeakCompanyName(s.company || s.name)) score += 20;
   if (/alibaba|made-in-china/i.test(s.url || '')) score += 8;
@@ -298,6 +299,7 @@ function supplierSortRank(s) {
   if (isNumericCompanySlug(slug)) score -= 15;
   if (/^Supplier\s*\(\s*\d+\s*\)$/i.test(s.company || '')) score -= 20;
   if (s.email) score += 25;
+  if (intent) score += snippetProductScore(s.snippet, intent);
   return score;
 }
 
@@ -350,6 +352,7 @@ function scoreSuppliersHeuristic(suppliers, intent) {
     if (s.company && !/^\d{4,}$/.test(String(s.company))) score += 8;
     const blob = `${s.name} ${s.snippet} ${s.url}`.toLowerCase();
     if (terms.some((t) => blob.includes(t))) score += 18;
+    score += snippetProductScore(s.snippet, intent);
     if (isRelevantSupplier(s, intent)) score += 10;
     if (/tradeindia/i.test(s.url || '')) score -= 25;
     s.trustScore = Math.min(100, Math.max(0, score));
@@ -519,6 +522,11 @@ function formatSupplierDetailBlock(s, rank, opts = {}) {
     s.email || (s.emailsFound && s.emailsFound.length ? s.emailsFound.join(', ') : '—');
   lines.push(`   Email: ${em}${s.emailSource ? ` (${s.emailSource})` : ''}`);
   if (s.phone) lines.push(`   Phone: ${s.phone}`);
+  else if (s.phonesFound?.length) {
+    const { formatIndianPhone } = require('../lib/company-enrich');
+    const fmt = formatIndianPhone(s.phonesFound[0]);
+    if (fmt) lines.push(`   Phone: ${fmt}`);
+  }
   if (s.moq) lines.push(`   MOQ: ${s.moq}`);
   if (s.priceHint) lines.push(`   Price: ${s.priceHint}`);
   if (s.rating) lines.push(`   Rating: ${s.rating}`);
