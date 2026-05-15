@@ -1,4 +1,5 @@
-require('dotenv').config();
+// Never let a local .env override Render/platform env (override defaults to false anyway).
+require('dotenv').config({ override: false });
 
 const express = require('express');
 const session = require('express-session');
@@ -13,15 +14,39 @@ const { EdgeTTS } = require('node-edge-tts');
 
 const app = express();
 
+/** Read Groq key from env; strip quotes/whitespace users paste in Render dashboard. */
+function getGroqApiKey() {
+  const raw = process.env.GROQ_API_KEY || process.env.GROQ_KEY || '';
+  let k = String(raw).trim();
+  if (
+    (k.startsWith('"') && k.endsWith('"')) ||
+    (k.startsWith("'") && k.endsWith("'"))
+  ) {
+    k = k.slice(1, -1).trim();
+  }
+  return k;
+}
+
 // ─────────────────────────────────────────────
 // ENV CHECK
 // ─────────────────────────────────────────────
 
+const groqKey = getGroqApiKey();
 console.log('\n========== ENV CHECK ==========');
-console.log(
-  'GROQ_API_KEY:',
-  (process.env.GROQ_API_KEY || '').trim() ? 'FOUND' : 'MISSING'
-);
+if (groqKey) {
+  console.log(
+    'GROQ_API_KEY: FOUND',
+    `(length ${groqKey.length}, looks like gsk_: ${groqKey.startsWith('gsk_')})`
+  );
+} else {
+  const defined = typeof process.env.GROQ_API_KEY === 'string';
+  console.log(
+    'GROQ_API_KEY: MISSING',
+    defined
+      ? `(variable exists but value is empty — paste key at https://console.groq.com/keys, then Save rebuild and deploy on Render)`
+      : `(not in environment — add GROQ_API_KEY on Render → Environment)`
+  );
+}
 console.log(
   'GROQ_MODEL:',
   (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim()
@@ -36,7 +61,7 @@ console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '
 console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
 console.log(
   'GROQ CLOUD STT (Whisper):',
-  (process.env.GROQ_API_KEY || '').trim() ? 'AVAILABLE — uses same GROQ_API_KEY' : 'OFF — set GROQ_API_KEY'
+  groqKey ? 'AVAILABLE — uses same GROQ_API_KEY' : 'OFF — set GROQ_API_KEY'
 );
 console.log('===============================\n');
 
@@ -382,7 +407,7 @@ function buildReplyLanguageDirective(replyLang) {
 let groqClient = null;
 
 function getGroqClient() {
-  const key = (process.env.GROQ_API_KEY || '').trim();
+  const key = getGroqApiKey();
   if (!key) return null;
   if (!groqClient) groqClient = new Groq({ apiKey: key });
   return groqClient;
@@ -453,8 +478,20 @@ async function transcribeAudioWithGroq(audioBase64, mimeType, langHint) {
   }
 }
 
+app.get('/api/health/ai', (req, res) => {
+  const key = getGroqApiKey();
+  res.json({
+    groq: {
+      configured: !!key,
+      keyLength: key ? key.length : 0,
+      keyPrefixOk: key ? key.startsWith('gsk_') : false,
+      model: (process.env.GROQ_MODEL || 'llama-3.3-70b-versatile').trim()
+    }
+  });
+});
+
 app.get('/api/stt/status', (req, res) => {
-  const available = !!(process.env.GROQ_API_KEY || '').trim();
+  const available = !!getGroqApiKey();
   res.json({
     available,
     provider: available ? 'groq' : null,
@@ -1542,7 +1579,7 @@ app.listen(PORT, () => {
   console.log(`🌐 Running on http://localhost:${PORT}`);
   if (process.env.RENDER) console.log('☁️  Render detected — use GOOGLE_TOKEN_JSON env for persistent Google auth');
   console.log('🔗 OAuth redirect URI:', getRedirectUri());
-  console.log('🤖 Groq AI Ready');
+  console.log(groqKey ? '🤖 Groq AI Ready' : '⚠️ Groq AI OFF — set GROQ_API_KEY on Render and redeploy');
   console.log('📧 Gmail Ready');
   console.log('📅 Calendar Ready');
   console.log(
