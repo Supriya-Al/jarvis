@@ -14,8 +14,14 @@ const {
   enrichSuppliersFromProfiles,
   geminiFindMissingEmails,
   humanizeSlug,
-  companySlugFromUrl
+  companySlugFromUrl,
+  isWeakCompanyName
 } = require('../lib/company-enrich');
+const {
+  geminiDiscoverSuppliersWithContacts,
+  huntMissingEmails,
+  mergeSupplierLists
+} = require('../lib/gemini-suppliers');
 
 const PLATFORMS = [
   { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
@@ -223,7 +229,7 @@ Parse typos (e.g. aquanity -> quantity context, bidget -> budget).`;
   }
 }
 
-async function searchSuppliers(intent) {
+async function searchSuppliersFromWeb(intent) {
   const items = await discoverSuppliersForIntent(intent);
   const suppliers = [];
   for (const it of items) {
@@ -233,7 +239,9 @@ async function searchSuppliers(intent) {
     const slug = companySlugFromUrl(url);
     let name = (it.title || '').slice(0, 200);
     if (!name || /^\d{4,}$/.test(name)) name = humanizeSlug(slug) || name;
-    if (/^\d{4,}$/.test(name)) name = humanizeSlug(slug) || `Supplier profile`;
+    if (/^\d{4,}$/.test(name) || /^Supplier \(\d+\)$/i.test(name)) {
+      name = humanizeSlug(slug) || (slug ? `Supplier (${slug})` : 'Supplier');
+    }
     suppliers.push({
       id: `${plat.id}-${suppliers.length}-${Date.now()}`,
       platform: plat.id,
@@ -241,6 +249,7 @@ async function searchSuppliers(intent) {
       name,
       company: name,
       url,
+      website: null,
       snippet: it.snippet || '',
       location: null,
       email: null,
@@ -259,9 +268,34 @@ async function searchSuppliers(intent) {
   return suppliers;
 }
 
+async function searchSuppliers(intent) {
+  let geminiList = [];
+  if (getGeminiApiKeyFromEnv()) {
+    geminiList = await geminiDiscoverSuppliersWithContacts(intent);
+    if (geminiList.length) {
+      console.log('[RFQ] Gemini contact discovery:', geminiList.length, 'suppliers');
+    }
+  }
+
+  const webList = await searchSuppliersFromWeb(intent);
+  let suppliers = mergeSupplierLists(geminiList, webList);
+
+  const withEmail = suppliers.filter((s) => s.email).length;
+  const strong = suppliers.filter((s) => !isWeakCompanyName(s.company) && s.email);
+  if (strong.length >= 5) {
+    suppliers = suppliers.filter((s) => s.email || !isWeakCompanyName(s.company));
+  }
+
+  return suppliers;
+}
+
 async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
   await enrichSuppliersFromProfiles(suppliers, limit);
-  const withEmail = suppliers.filter((s) => s.email).length;
+  let withEmail = suppliers.filter((s) => s.email).length;
+  if (withEmail < 4) {
+    await huntMissingEmails(suppliers, 8);
+    withEmail = suppliers.filter((s) => s.email).length;
+  }
   if (withEmail < 3 && callGeminiJson) {
     await geminiFindMissingEmails(suppliers, callGeminiJson);
   }
@@ -476,7 +510,8 @@ function formatSupplierDetailBlock(s, rank, opts = {}) {
   lines.push(`   Company: ${s.company || s.name || '—'}`);
   lines.push(`   Platform: ${s.platformName || '—'}`);
   if (s.location) lines.push(`   Location: ${s.location}`);
-  lines.push(`   Link: ${cleanSupplierUrl(s.url) || '—'}`);
+  if (s.website) lines.push(`   Website: ${s.website}`);
+  lines.push(`   Profile: ${cleanSupplierUrl(s.url) || '—'}`);
   const em =
     s.email || (s.emailsFound && s.emailsFound.length ? s.emailsFound.join(', ') : '—');
   lines.push(`   Email: ${em}${s.emailSource ? ` (${s.emailSource})` : ''}`);
@@ -543,7 +578,10 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
 
   const intent = await parseUserIntent(userMessage, callGeminiJson);
   let suppliers = await searchSuppliers(intent);
-  const searchProvider = getLastSearchProvider();
+  let searchProvider = getLastSearchProvider();
+  if (suppliers.some((s) => s.emailSource === 'gemini-web-search')) {
+    searchProvider = 'gemini-contacts';
+  }
   if (!suppliers.length) {
     const help = searchConfigHelp();
     if (help) warnings.push(help);
@@ -564,7 +602,7 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     intent,
     userMessage,
     warnings,
-    searchProvider: getLastSearchProvider(),
+    searchProvider: searchProvider || getLastSearchProvider(),
     counts: {
       discovered: suppliers.length,
       withEmail: suppliers.filter((s) => s.email).length,
