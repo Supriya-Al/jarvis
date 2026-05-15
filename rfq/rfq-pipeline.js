@@ -22,6 +22,11 @@ const {
   mergeSupplierLists
 } = require('../lib/gemini-suppliers');
 
+/** Fast RFQ by default — set RFQ_FULL=1 to enable slow Gemini discovery + email hunts. */
+function rfqFastMode() {
+  return process.env.RFQ_FULL !== '1';
+}
+
 const PLATFORMS = [
   { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
   { id: 'alibaba', name: 'Alibaba', site: 'alibaba.com' },
@@ -193,8 +198,9 @@ function parseIntentFallback(userMessage) {
 }
 
 async function parseUserIntent(userMessage, callGeminiJson) {
+  const fb = parseIntentFallback(userMessage);
+  if (rfqFastMode() || !callGeminiJson) return fb;
   if (/\b(bottle|water|quantity|budget|\d+)\b/i.test(userMessage)) {
-    const fb = parseIntentFallback(userMessage);
     if (fb.quantity != null || fb.budgetUsd != null) return fb;
   }
   const system = `You extract B2B sourcing intent from the user message. Return ONLY valid JSON:
@@ -273,7 +279,7 @@ async function searchSuppliersFromWeb(intent) {
 
 async function searchSuppliers(intent) {
   let geminiList = [];
-  if (getGeminiApiKeyFromEnv()) {
+  if (!rfqFastMode() && getGeminiApiKeyFromEnv()) {
     geminiList = await geminiDiscoverSuppliersWithContacts(intent);
     if (geminiList.length) {
       console.log('[RFQ] Gemini contact discovery:', geminiList.length, 'suppliers');
@@ -293,10 +299,12 @@ async function searchSuppliers(intent) {
 }
 
 async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
-  await enrichSuppliersFromProfiles(suppliers, limit);
-  let withEmail = suppliers.filter((s) => s.email).length;
+  const profileLimit = rfqFastMode() ? 5 : limit;
+  await enrichSuppliersFromProfiles(suppliers, profileLimit);
+  if (rfqFastMode()) return suppliers;
+  const withEmail = suppliers.filter((s) => s.email).length;
   if (withEmail < 4) {
-    await huntMissingEmails(suppliers, 10);
+    await huntMissingEmails(suppliers, 2);
   }
   return suppliers;
 }
@@ -319,45 +327,7 @@ function scoreSuppliersHeuristic(suppliers, intent) {
 
 async function aiFilterAndScore(suppliers, intent, callGeminiJson) {
   if (!suppliers.length) return suppliers;
-  if (!getGeminiApiKeyFromEnv()) return scoreSuppliersHeuristic(suppliers, intent);
-  if (suppliers.length <= 14) return scoreSuppliersHeuristic(suppliers, intent);
-
-  const batch = suppliers.slice(0, 12).map((s, i) => ({
-    i,
-    name: String(s.name || '').slice(0, 70),
-    platform: s.platformName,
-    hasEmail: !!s.email
-  }));
-
-  const system =
-    `Return ONLY minified JSON: {"suppliers":[{"i":0,"trustScore":75,"keep":true,"filterReason":null,"moq":null,"priceHint":null,"rating":null,"responseRate":null}]}. ` +
-    `Score ALL ${batch.length} suppliers (i=0..${batch.length - 1}). trustScore 0-100. keep=false only for spam/unrelated retail. ` +
-    `Product: ${intent.product}; qty: ${intent.quantity ?? 'n/a'}; budget USD: ${intent.budgetUsd ?? 'n/a'}.`;
-
-  try {
-    const data = await callGeminiJson(JSON.stringify(batch), system);
-    const scores = data.suppliers || [];
-    for (const row of scores) {
-      const s = suppliers[row.i];
-      if (!s) continue;
-      s.trustScore = Number(row.trustScore) || 0;
-      s.filtered = row.keep === false;
-      s.filterReason = row.filterReason || null;
-      s.moq = row.moq || s.moq;
-      s.priceHint = row.priceHint || s.priceHint;
-      s.rating = row.rating || s.rating;
-      s.responseRate = row.responseRate || s.responseRate;
-    }
-  } catch (e) {
-    console.warn('[RFQ] AI filter fallback:', e.message);
-    return scoreSuppliersHeuristic(suppliers, intent);
-  }
-
-  for (const s of suppliers) {
-    if (s.trustScore == null) s.trustScore = s.email ? 45 : 25;
-    if (!s.email) s.trustScore = Math.min(s.trustScore, 40);
-  }
-  return suppliers;
+  return scoreSuppliersHeuristic(suppliers, intent);
 }
 
 function selectTopN(suppliers, n, requireKeep = true) {

@@ -1276,7 +1276,7 @@ app.post('/api/jarvis/chat', async (req, res) => {
     if (isRfqIntent(message)) {
       console.log('[jarvis/chat] RFQ auto pipeline (background job)');
       const { startRfqJob } = require('./rfq/rfq-jobs');
-      const jobId = startRfqJob(message, () => runRfqPipelineAuto(message, callGeminiJsonForRfq));
+      const jobId = startRfqJob(message, () => runRfqPipelineAuto(message, null));
       return res.json({
         reply:
           'Supplier sourcing started, sir. Searching Alibaba, Made-in-China, and IndiaMART — extracting emails. This takes about 30–90 seconds.',

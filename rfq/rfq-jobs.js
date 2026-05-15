@@ -26,7 +26,7 @@ function startRfqJob(userMessage, runPipeline) {
 
   (async () => {
     try {
-      job.stage = 'pipeline';
+      job.stage = 'searching';
       const result = await runPipeline(userMessage);
       job.status = 'done';
       job.stage = 'complete';

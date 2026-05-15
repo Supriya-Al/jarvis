@@ -2042,8 +2042,8 @@ async function pollRfqJob(jobId, opts) {
     tick++;
   }, 5000);
 
-  for (let i = 0; i < 30; i++) {
-    await new Promise((r) => setTimeout(r, 3000));
+  for (let i = 0; i < 50; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
     try {
       const r = await fetch('/api/rfq/job/' + encodeURIComponent(jobId));
       const d = await r.json();

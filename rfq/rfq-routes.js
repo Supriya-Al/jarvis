@@ -110,7 +110,7 @@ function registerRfqRoutes(app, { callGemini }) {
         return res.status(400).json({ error: 'message required' });
       }
       console.log('[RFQ] AUTO pipeline start:', String(message).slice(0, 120));
-      const result = await runRfqPipelineAuto(String(message).trim(), callGeminiJsonWithRetry);
+      const result = await runRfqPipelineAuto(String(message).trim(), null);
       console.log('[RFQ] AUTO done', result.campaign.id, '| sent:', result.sendResult?.sent ?? 0);
       res.json({
         ok: true,
