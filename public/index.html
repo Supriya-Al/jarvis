@@ -832,6 +832,7 @@ let audioCtx = null;
 let analyser = null;
 let micStream = null;
 let currentAudio = null;
+let voiceResultDone = false;
 
 const synth = window.speechSynthesis;
 
@@ -1025,6 +1026,12 @@ function toggleListen() {
 // ── START LISTENING ──
 // CRITICAL: This function must be called SYNCHRONOUSLY from a click handler.
 // Do NOT await anything before new SR() / recognition.start() on iOS.
+//
+// Mobile: do NOT call getUserMedia while SpeechRecognition is active — on many
+// Android phones the mic capture steals the audio path and STT ends with no
+// transcript ("click to speak" again). Use a fake waveform instead.
+// Android: continuous + interimResults so the session does not end on brief silence.
+// iOS Safari: same settings help; fake waveform avoids getUserMedia conflict.
 function startListening() {
   if (!HAS_SR) {
     toast(IS_IOS
@@ -1046,28 +1053,64 @@ function startListening() {
     recognition = null;
   }
 
+  voiceResultDone = false;
+
   recognition = new SR_CLASS();
   recognition.lang = 'en-US';
-  recognition.continuous = false;
-  recognition.interimResults = false;
+  if (IS_MOBILE) {
+    recognition.continuous = true;
+    recognition.interimResults = true;
+  } else {
+    recognition.continuous = false;
+    recognition.interimResults = false;
+  }
   recognition.maxAlternatives = 3;
 
   recognition.onstart = () => {
     isListening = true;
     setOrbState('listening');
     toast('Listening, sir...', 'info');
-    // Setup mic waveform (non-blocking, doesn't block SR start)
-    setupMic().then(() => {
-      if (isListening) animateMicWave();
-    });
+    if (IS_MOBILE) {
+      // Never open real mic here — conflicts with SpeechRecognition on Android (and some iOS).
+      animateFakeWave('active');
+    } else {
+      setupMic().then(() => {
+        if (isListening) animateMicWave();
+      });
+    }
   };
 
   recognition.onresult = async (e) => {
-    const transcript = e.results[0][0].transcript.trim();
+    if (voiceResultDone) return;
+
+    let transcript = '';
+    if (IS_MOBILE) {
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) {
+          transcript += e.results[i][0].transcript;
+        }
+      }
+      transcript = transcript.trim();
+      if (!transcript) return;
+    } else {
+      if (!e.results || !e.results.length || !e.results[0] || !e.results[0][0]) return;
+      transcript = String(e.results[0][0].transcript || '').trim();
+      if (!transcript) return;
+    }
+
+    voiceResultDone = true;
+    try { recognition.stop(); } catch (err) {}
+
     isListening = false;
     addVoiceLine('user', transcript);
     document.getElementById('cinput').value = transcript;
     await processVoiceQuery(transcript);
+  };
+
+  recognition.onnomatch = () => {
+    if (!voiceResultDone) {
+      toast('Could not understand audio. Please try again, sir.', 'error');
+    }
   };
 
   recognition.onerror = (e) => {
@@ -1084,8 +1127,10 @@ function startListening() {
       errMsg = IS_IOS
         ? 'Voice blocked. Use Safari on iOS with HTTPS.'
         : 'Speech service not allowed. Ensure HTTPS.';
+    } else if (e.error === 'aborted') {
+      errMsg = '';
     }
-    toast(errMsg, 'error');
+    if (errMsg) toast(errMsg, 'error');
   };
 
   recognition.onend = () => {
@@ -1108,6 +1153,7 @@ function stopListening() {
     try { recognition.abort(); } catch(e) {}
     recognition = null;
   }
+  flatWave();
   if (!isSpeaking) setOrbState('idle');
 }
 
