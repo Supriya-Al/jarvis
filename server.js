@@ -671,16 +671,24 @@ async function findEmailBySearchContacts(auth, name) {
         pageSize: 10
       });
       const results = res.data.results || [];
+      let best = null;
+      let bestScore = 0;
       for (const r of results) {
         const emails = r.person?.emailAddresses;
-        if (emails?.length > 0) {
-          return {
+        if (!emails?.length) continue;
+        const display = r.person.names?.[0]?.displayName || name;
+        const sc = scoreNameMatch(display, name);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = {
             email: emails[0].value,
-            name: r.person.names?.[0]?.displayName || name,
-            source: 'Google Contacts (search)'
+            name: display,
+            source: 'Google Contacts (search)',
+            score: sc
           };
         }
       }
+      if (best && bestScore >= 40) return best;
     } catch (e) {
       console.error('searchContacts error:', e.message);
     }
@@ -811,50 +819,98 @@ async function findEmailByMailboxHeaderScan(auth, nameQuery) {
   return bestScore >= 40 ? best : null;
 }
 
-function extractEmailFromText(text) {
-  const m = String(text || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
-  return m ? m[0].toLowerCase() : null;
+function fixCommonEmailTypos(email) {
+  let e = String(email || '').toLowerCase().trim();
+  const fixes = [
+    [/(@|\.)ogmail\.com$/i, '@gmail.com'],
+    [/(@|\.)gmial\.com$/i, '@gmail.com'],
+    [/(@|\.)gmai\.com$/i, '@gmail.com'],
+    [/(@|\.)gamil\.com$/i, '@gmail.com'],
+    [/(@|\.)gnail\.com$/i, '@gmail.com'],
+    [/(@|\.)yaho\.com$/i, '@yahoo.com'],
+    [/(@|\.)hotmial\.com$/i, '@hotmail.com'],
+    [/(@|\.)outlok\.com$/i, '@outlook.com']
+  ];
+  for (const [re, rep] of fixes) e = e.replace(re, rep);
+  return e;
 }
 
-async function resolveRecipient(auth, nameOrEmail) {
-  const raw = String(nameOrEmail || '').trim();
-  if (!raw) return null;
-  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
-    return { email: raw.toLowerCase(), name: raw, source: 'direct' };
+function normalizeSpokenEmail(raw) {
+  let s = String(raw || '').trim();
+  const at = s.indexOf('@');
+  if (at < 0) return fixCommonEmailTypos(s.replace(/\s+/g, ''));
+  const local = s.slice(0, at).replace(/\s+/g, '');
+  const domain = s.slice(at + 1).replace(/\s+/g, '');
+  return fixCommonEmailTypos(`${local}@${domain}`);
+}
+
+function extractEmailFromText(text) {
+  const m = String(text || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+  return m ? fixCommonEmailTypos(m[0]) : null;
+}
+
+/** Prefer contact name from "send mail to Krishna …" */
+function extractNameFromSendMessage(message) {
+  const m = String(message || '');
+  const patterns = [
+    /send\s+(?:an?\s+)?(?:e-?)?mails?\s+to\s+(.+?)(?:\s+subject\s+is\b|\s+subject\b|\s+body\s+is\b|\s+body\b|,|\.|$)/i,
+    /(?:e-?)?mail\s+to\s+(.+?)(?:\s+subject\s+is\b|\s+subject\b|\s+body\s+is\b|\s+body\b|,|\.|$)/i,
+    /message\s+to\s+(.+?)(?:\s+subject\b|\s+body\b|,|\.|$)/i
+  ];
+  for (const p of patterns) {
+    const hit = m.match(p);
+    if (!hit) continue;
+    let name = hit[1].trim();
+    name = name.replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '').trim();
+    name = name.replace(/\s+/g, ' ').trim();
+    if (name && !name.includes('@') && name.length >= 2) return name;
   }
-
-  console.log(`\n🔍 Resolving recipient: "${raw}"`);
-
-  console.log('  → searchContacts…');
-  let hit = await findEmailBySearchContacts(auth, raw);
-  if (hit) {
-    console.log(`  ✅ ${hit.source}: ${hit.email}`);
-    return hit;
-  }
-
-  console.log('  → connections.list (fuzzy)…');
-  hit = await findEmailFromConnectionsList(auth, raw);
-  if (hit) {
-    console.log(`  ✅ ${hit.source}: ${hit.email}`);
-    return hit;
-  }
-
-  console.log('  → otherContacts…');
-  hit = await findEmailFromOtherContacts(auth, raw);
-  if (hit) {
-    console.log(`  ✅ ${hit.source}: ${hit.email}`);
-    return hit;
-  }
-
-  console.log('  → Gmail header scan (sent/inbox)…');
-  hit = await findEmailByMailboxHeaderScan(auth, raw);
-  if (hit) {
-    console.log(`  ✅ ${hit.source}: ${hit.email}`);
-    return hit;
-  }
-
-  console.log('  ❌ Not found.');
   return null;
+}
+
+async function resolveRecipientCandidates(auth, nameOrEmail, opts = {}) {
+  const userMessage = opts.userMessage || '';
+  const explicitEmail = extractEmailFromText(userMessage) || extractEmailFromText(nameOrEmail);
+  if (explicitEmail) {
+    const email = fixCommonEmailTypos(explicitEmail);
+    const nm = extractNameFromSendMessage(userMessage) || email.split('@')[0];
+    return [{ email, name: nm, source: 'address in your message', score: 100 }];
+  }
+
+  const raw = String(nameOrEmail || '').trim();
+  if (/@/.test(raw)) {
+    const email = normalizeSpokenEmail(raw);
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return [{ email, name: extractNameFromSendMessage(userMessage) || email.split('@')[0], source: 'direct', score: 100 }];
+    }
+  }
+
+  const nameQuery = extractNameFromSendMessage(userMessage) || raw;
+  if (!nameQuery || /@/.test(nameQuery)) return [];
+
+  const seen = new Map();
+  const add = (hit) => {
+    if (!hit?.email) return;
+    const key = hit.email.toLowerCase();
+    const prev = seen.get(key);
+    if (!prev || (hit.score || 0) > (prev.score || 0)) seen.set(key, hit);
+  };
+
+  const searchHit = await findEmailBySearchContacts(auth, nameQuery);
+  if (searchHit) add({ ...searchHit, score: searchHit.score || 95 });
+  const connHit = await findEmailFromConnectionsList(auth, nameQuery);
+  if (connHit) add({ ...connHit, score: connHit.score || 80 });
+  const otherHit = await findEmailFromOtherContacts(auth, nameQuery);
+  if (otherHit) add({ ...otherHit, score: otherHit.score || 75 });
+  const mailHit = await findEmailByMailboxHeaderScan(auth, nameQuery);
+  if (mailHit) add({ ...mailHit, score: mailHit.score || 70 });
+
+  return [...seen.values()].sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, 6);
+}
+
+async function resolveRecipient(auth, nameOrEmail, opts = {}) {
+  const candidates = await resolveRecipientCandidates(auth, nameOrEmail, opts);
+  return candidates[0] || null;
 }
 
 // ─────────────────────────────────────────────
@@ -1105,12 +1161,12 @@ GENERAL KNOWLEDGE (important):
 - For current events and "latest" news, prefer GOOGLE WEB SEARCH snippets when present; otherwise give a helpful answer and note if information may not be the very latest.
 
 When the user asks to SEND an email (in English, Tamil, or mixed), return ONLY this JSON (no other text):
-{"action":"send_email","to":"RECIPIENT NAME OR EMAIL — use the person's display name or nickname if no @ address (e.g. Vlog Master); the server will resolve it from Google Contacts and Gmail history","subject":"SUBJECT","body":"BODY","confirmation":"SHORT CONFIRMATION IN THE USER'S LANGUAGE"}
+{"action":"send_email","to":"CONTACT NAME ONLY (preferred) — e.g. Krishna, Vlog Master, John Smith. Do NOT put email addresses in \"to\" unless the user has no name and only gave an email.","subject":"SUBJECT","body":"BODY","confirmation":"SHORT CONFIRMATION IN THE USER'S LANGUAGE"}
 
-IMPORTANT — EMAIL RECIPIENT:
-- If the user states a full email address (contains @), put that EXACT address in "to". Never substitute a different contact or guess another email.
-- If the user gives a person's name or channel name instead of an email, put that exact phrase in "to" — the system resolves it from Google Contacts, other contacts, and sent/received mail headers.
-- The user will confirm the recipient before send; be precise.
+IMPORTANT — EMAIL RECIPIENT (safe mode):
+- PREFER the person's name in "to" (as in Google Contacts / Gmail). The server looks up their email via People API and the user must confirm name + email before anything is sent.
+- Do NOT put email addresses in "to" when the user also said a name — put only the name.
+- Never invent or guess an email. Never say the email was sent in plain text — only return the JSON; sending happens after user confirmation.
 
 When the user asks to CREATE a calendar event, return ONLY this JSON (no other text):
 {"action":"create_event","title":"TITLE","start":"ISO_DATE","end":"ISO_DATE","description":"DESC"}
@@ -1321,38 +1377,41 @@ app.post('/api/jarvis/chat', async (req, res) => {
         }
       }
 
-      // ── SEND EMAIL with recipient resolution ──
+      // ── SEND EMAIL — resolve name → email, user must confirm (never auto-send here) ──
       if (parsed.action === 'send_email') {
-        const gmail = getGmail(auth);
-        const toField = String(parsed.to || '').trim();
-        const explicitInMessage = extractEmailFromText(message);
-        if (explicitInMessage && toField && !toField.includes('@')) {
-          parsed.to = explicitInMessage;
-        }
-        const resolved = await resolveRecipient(auth, parsed.to);
+        const candidates = await resolveRecipientCandidates(auth, parsed.to, { userMessage: message });
+        const resolved = candidates[0];
 
         if (!resolved) {
           return res.json({
             reply: replyLang === 'ta'
-              ? `"${parsed.to}" என்பவரின் மின்னஞ்சல் முகவரி கிடைக்கவில்லை. Gmail-இல் காட்டப்படும் பெயரைச் சொல்லவும், அல்லது முழு மின்னஞ்சல் முகவரியைத் தரவும்.`
-              : `I searched Google Contacts, people you have emailed, and mail headers, but could not match "${parsed.to}" to an email address. Try the exact display name as it appears in Gmail, or paste the full email address.`,
+              ? `"${parsed.to}" பெயருக்கு Google Contacts / Gmail-இல் மின்னஞ்சல் கிடைக்கவில்லை. Contacts-இல் உள்ள பெயரைச் சொல்லுங்கள்.`
+              : `I could not find "${parsed.to}" in Google Contacts or your Gmail history. Say the exact name as saved in Contacts (e.g. how it appears in Gmail), sir.`,
             language: replyLang
           });
         }
 
-        const raw = Buffer.from(
-          `To: ${resolved.email}\r\nSubject: ${parsed.subject}\r\n\r\n${parsed.body}`
-        ).toString('base64url');
-
-        await gmail.users.messages.send({ userId: 'me', requestBody: { raw } });
+        const confirmLine = replyLang === 'ta'
+          ? `கண்டுபிடித்தது: ${resolved.name} → ${resolved.email} (${resolved.source}). அனுப்புவதற்கு முன் பெயரையும் மின்னஞ்சலையும் உறுதிப்படுத்துங்கள்.`
+          : `Found: **${resolved.name}** → ${resolved.email} (via ${resolved.source}). Please confirm the name and email before I send, sir.`;
 
         return res.json({
-          reply:
-            parsed.confirmation ||
-            (replyLang === 'ta'
-              ? `செய்தி ${resolved.name} (${resolved.email}) — ${resolved.source} வழியாக அனுப்பப்பட்டது.`
-              : `Transmission complete, sir. Message delivered to ${resolved.name} <${resolved.email}> (matched via ${resolved.source}).`),
-          language: replyLang
+          reply: confirmLine,
+          language: replyLang,
+          pendingEmail: {
+            toName: resolved.name,
+            toEmail: resolved.email,
+            source: resolved.source,
+            subject: parsed.subject || '',
+            body: parsed.body || '',
+            confirmation: parsed.confirmation,
+            originalQuery: String(parsed.to || '').trim(),
+            candidates: candidates.map((c) => ({
+              name: c.name,
+              email: c.email,
+              source: c.source
+            }))
+          }
         });
       }
 
@@ -1458,10 +1517,18 @@ app.post('/api/jarvis/resolve-recipient', async (req, res) => {
     const auth = await ensureGoogleAuth();
     if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
     const to = String(req.body?.to || '').trim();
-    if (!to) return res.status(400).json({ error: 'Missing to' });
-    const resolved = await resolveRecipient(auth, to);
-    if (!resolved) return res.status(404).json({ error: `Could not find email for "${to}"` });
-    res.json(resolved);
+    const userMessage = String(req.body?.userMessage || '').trim();
+    if (!to && !userMessage) return res.status(400).json({ error: 'Missing to' });
+    const candidates = await resolveRecipientCandidates(auth, to || extractNameFromSendMessage(userMessage), {
+      userMessage
+    });
+    const resolved = candidates[0];
+    if (!resolved) {
+      return res.status(404).json({
+        error: `No contact found for "${to || extractNameFromSendMessage(userMessage)}". Use the name exactly as in Google Contacts.`
+      });
+    }
+    res.json({ ...resolved, candidates });
   } catch (e) {
     console.error('resolve-recipient error:', e.message);
     res.status(500).json({ error: e.message });
@@ -1477,21 +1544,32 @@ app.post('/api/jarvis/send-from-chat', async (req, res) => {
     const auth = await ensureGoogleAuth();
     if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
 
-    const { to, subject, body, forceEmail } = req.body;
+    const { to, subject, body, forceEmail, userMessage, recipientName } = req.body;
     const gmail = getGmail(auth);
-    const toResolve = (forceEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(forceEmail).trim()))
-      ? String(forceEmail).trim()
-      : to;
 
-    const resolved = await resolveRecipient(auth, toResolve);
-    if (!resolved) return res.status(404).json({ error: `Could not find email for "${to}"` });
+    let sendToEmail = null;
+    let sendToName = recipientName || to;
+
+    if (forceEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(forceEmail).trim())) {
+      sendToEmail = fixCommonEmailTypos(String(forceEmail).trim());
+      sendToName = recipientName || sendToName || sendToEmail.split('@')[0];
+    } else {
+      const resolved = await resolveRecipient(auth, to, { userMessage: userMessage || '' });
+      if (!resolved) {
+        return res.status(404).json({
+          error: `Could not find a contact for "${to}". Use the name as saved in Google Contacts.`
+        });
+      }
+      sendToEmail = fixCommonEmailTypos(resolved.email);
+      sendToName = resolved.name;
+    }
 
     const raw = Buffer.from(
-      `To: ${resolved.email}\r\nSubject: ${subject}\r\n\r\n${body}`
+      `To: ${sendToEmail}\r\nSubject: ${subject}\r\n\r\n${body}`
     ).toString('base64url');
 
     await gmail.users.messages.send({ userId: 'me', requestBody: { raw } });
-    res.json({ success: true, to: resolved.email, name: resolved.name });
+    res.json({ success: true, to: sendToEmail, name: sendToName });
   } catch(e) {
     console.error('Send from chat error:', e.message);
     res.status(500).json({ error: e.message });

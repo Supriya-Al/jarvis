@@ -647,6 +647,10 @@ header{
     <div id="vo-email-send" class="vo-confirm vo-email-send">
       <div class="vo-confirm-lbl">CONFIRM EMAIL BEFORE SEND</div>
       <div class="vo-confirm-raw" id="vo-email-send-preview"></div>
+      <label class="vo-confirm-lbl" style="margin-top:4px">CONTACT NAME (Google Contacts)</label>
+      <input type="text" class="vo-confirm-edit" id="vo-email-name" placeholder="e.g. Krishna, Vlog Master" spellcheck="false" />
+      <label class="vo-confirm-lbl" style="margin-top:4px">EMAIL (verify — edit if wrong)</label>
+      <select class="vo-confirm-edit" id="vo-email-pick" style="display:none;margin-bottom:8px"></select>
       <input type="text" class="vo-confirm-edit" id="vo-email-to" placeholder="recipient@email.com" spellcheck="false" />
       <input type="text" class="vo-confirm-edit" id="vo-email-subject" placeholder="Subject" />
       <textarea class="vo-confirm-edit" id="vo-email-body" rows="3" placeholder="Message"></textarea>
@@ -1132,9 +1136,18 @@ function hideEmailSendConfirm() {
   pendingEmailSendAction = null;
 }
 
+function fixEmailTypos(email) {
+  let e = String(email || '').toLowerCase().trim();
+  e = e.replace(/@ogmail\.com$/i, '@gmail.com');
+  e = e.replace(/@gmial\.com$/i, '@gmail.com');
+  e = e.replace(/@gmai\.com$/i, '@gmail.com');
+  e = e.replace(/@gamil\.com$/i, '@gmail.com');
+  return e;
+}
+
 function extractEmailFromText(s) {
   const m = String(s || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
-  return m ? m[0].toLowerCase() : '';
+  return m ? fixEmailTypos(m[0]) : '';
 }
 
 function showVoiceConfirm(raw, normalized) {
@@ -1733,40 +1746,92 @@ function stopListening(opts = {}) {
   }
 }
 
-async function showEmailSendConfirm(action, opts = {}) {
+async function showEmailSendConfirm(payload, opts = {}) {
   const panel = document.getElementById('vo-email-send');
   const preview = document.getElementById('vo-email-send-preview');
+  const nameInp = document.getElementById('vo-email-name');
+  const pickSel = document.getElementById('vo-email-pick');
   const toInp = document.getElementById('vo-email-to');
   const subInp = document.getElementById('vo-email-subject');
   const bodyInp = document.getElementById('vo-email-body');
   if (!panel || !toInp) return false;
 
-  pendingEmailSendAction = { action, el: opts.el || null, replyLang: opts.replyLang || 'en' };
-  let resolved = { email: action.to, name: action.to, source: 'pending' };
-  try {
-    const r = await fetch('/api/jarvis/resolve-recipient', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: action.to })
-    });
-    if (r.ok) resolved = await r.json();
-    else {
-      const explicit = extractEmailFromText(action.to);
-      if (explicit) resolved = { email: explicit, name: explicit, source: 'direct' };
+  const userMessage = opts.userMessage || '';
+  const action = payload.action || payload;
+  const query = payload.originalQuery || action.to || '';
+  pendingEmailSendAction = {
+    action,
+    el: opts.el || null,
+    replyLang: opts.replyLang || 'en',
+    userMessage
+  };
+
+  let resolved = null;
+  let candidates = payload.candidates || [];
+
+  if (payload.toEmail) {
+    resolved = {
+      email: fixEmailTypos(payload.toEmail),
+      name: payload.toName || query,
+      source: payload.source || 'Google Contacts'
+    };
+  } else {
+    try {
+      const r = await fetch('/api/jarvis/resolve-recipient', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: query, userMessage })
+      });
+      if (r.ok) {
+        const d = await r.json();
+        resolved = d;
+        candidates = d.candidates || candidates;
+      }
+    } catch (e) { /* retry below */ }
+    if (!resolved) {
+      const explicit = extractEmailFromText(userMessage) || extractEmailFromText(query);
+      if (explicit) {
+        resolved = { email: explicit, name: query || explicit.split('@')[0], source: 'address in your message' };
+      }
     }
-  } catch (e) {
-    const explicit = extractEmailFromText(action.to);
-    if (explicit) resolved = { email: explicit, name: explicit, source: 'direct' };
   }
 
-  const email = resolved.email || action.to;
+  if (!resolved) {
+    toast('Contact not found. Use the exact name from Google Contacts, sir.', 'error');
+    return false;
+  }
+
+  const email = fixEmailTypos(resolved.email);
+  const name = resolved.name || query;
+  if (nameInp) nameInp.value = name;
   toInp.value = email;
-  subInp.value = action.subject || '';
-  bodyInp.value = action.body || '';
+  subInp.value = payload.subject || action.subject || '';
+  bodyInp.value = payload.body || action.body || '';
+
+  if (pickSel && candidates.length > 1) {
+    pickSel.innerHTML = '';
+    candidates.forEach((c, i) => {
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = (c.name || '?') + ' <' + c.email + '> — ' + (c.source || '');
+      pickSel.appendChild(o);
+    });
+    pickSel.style.display = 'block';
+    pickSel.onchange = () => {
+      const c = candidates[Number(pickSel.value)] || candidates[0];
+      if (nameInp) nameInp.value = c.name || '';
+      toInp.value = fixEmailTypos(c.email);
+    };
+  } else if (pickSel) {
+    pickSel.style.display = 'none';
+  }
+
   if (preview) {
-    preview.innerHTML = 'Will send to: <strong>' + escapeHtml(email) + '</strong>' +
-      (resolved.source && resolved.source !== 'direct' ? ' <span style="opacity:0.6">(via ' + escapeHtml(resolved.source) + ')</span>' : '') +
-      '<br>Edit the address below if this is wrong.';
+    preview.innerHTML =
+      '<strong>Name:</strong> ' + escapeHtml(name) +
+      '<br><strong>Email:</strong> ' + escapeHtml(email) +
+      ' <span style="opacity:0.55">(' + escapeHtml(resolved.source || '') + ')</span>' +
+      '<br><span style="color:var(--a)">Verify both before sending. Wrong person? Edit name or pick another match.</span>';
   }
   panel.classList.add('show');
   hideVoiceConfirm();
@@ -1776,24 +1841,35 @@ async function showEmailSendConfirm(action, opts = {}) {
 
 async function executePendingEmailSend() {
   if (!pendingEmailSendAction) return;
-  const { action, el, replyLang } = pendingEmailSendAction;
-  const to = String(document.getElementById('vo-email-to')?.value || '').trim();
+  const { action, el, replyLang, userMessage } = pendingEmailSendAction;
+  const contactName = String(document.getElementById('vo-email-name')?.value || action.to || '').trim();
+  const to = fixEmailTypos(String(document.getElementById('vo-email-to')?.value || '').trim());
   const subject = String(document.getElementById('vo-email-subject')?.value || '').trim();
   const body = String(document.getElementById('vo-email-body')?.value || '').trim();
   if (!to || !subject || !body) {
-    toast('To, subject, and message are required, sir.', 'error');
+    toast('Name, email, subject, and message are required, sir.', 'error');
+    return;
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    toast('Enter a valid email address, sir.', 'error');
     return;
   }
   hideEmailSendConfirm();
-  const forceEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) ? to : undefined;
-  if (el) el.querySelector('.msg-bub').textContent = '⏳ Transmitting to ' + to + ', sir...';
-  addVoiceLine('jarvis', 'Transmitting message, sir...');
+  if (el) el.querySelector('.msg-bub').textContent = '⏳ Sending to ' + contactName + ' <' + to + '>, sir...';
+  addVoiceLine('jarvis', 'Transmitting to ' + contactName + ', sir...');
   setOrbState('thinking');
   try {
     const sr = await fetch('/api/jarvis/send-from-chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: action.to, subject, body, forceEmail })
+      body: JSON.stringify({
+        to: contactName || action.to,
+        subject,
+        body,
+        forceEmail: to,
+        recipientName: contactName,
+        userMessage: userMessage || ''
+      })
     });
     let reply;
     if (sr.ok) {
@@ -1977,6 +2053,13 @@ async function processVoiceQuery(text) {
     reply = d.reply || 'Systems momentarily offline, sir.';
     replyLang = d.language === 'ta' ? 'ta' : 'en';
     handleNeedsGoogleAuth(d);
+
+    if (d.pendingEmail) {
+      el.querySelector('.msg-bub').textContent = reply;
+      addVoiceLine('jarvis', reply);
+      await showEmailSendConfirm(d.pendingEmail, { el, replyLang, userMessage: text });
+      return;
+    }
   } catch(e) {
     reply = 'I appear to be experiencing some interference, sir. Please ensure the server is running.';
   }
@@ -1985,9 +2068,9 @@ async function processVoiceQuery(text) {
     const match = reply.match(/\{[\s\S]*?"action"\s*:\s*"send_email"[\s\S]*?\}/);
     if (match) {
       const action = JSON.parse(match[0]);
-      el.querySelector('.msg-bub').textContent = 'Please confirm the recipient and message below, sir.';
-      addVoiceLine('jarvis', 'Please confirm the email details before I transmit, sir.');
-      await showEmailSendConfirm(action, { el, replyLang });
+      el.querySelector('.msg-bub').textContent = 'Looking up contact in Google — please confirm name and email, sir.';
+      addVoiceLine('jarvis', 'Please confirm name and email before I transmit, sir.');
+      await showEmailSendConfirm(action, { el, replyLang, userMessage: text });
       return;
     }
   } catch(e) {}
@@ -2159,13 +2242,28 @@ async function askJarvis(text) {
     let reply = d.reply || 'Systems momentarily offline, sir.';
     handleNeedsGoogleAuth(d);
 
+    if (d.pendingEmail) {
+      el.querySelector('.msg-bub').textContent = reply;
+      openVoice();
+      await showEmailSendConfirm(d.pendingEmail, {
+        el,
+        replyLang: d.language === 'ta' ? 'ta' : 'en',
+        userMessage: text
+      });
+      return;
+    }
+
     try {
       const jsonMatch = reply.match(/\{[\s\S]*?"action"\s*:\s*"send_email"[\s\S]*?\}/);
       if (jsonMatch) {
         const action = JSON.parse(jsonMatch[0]);
-        el.querySelector('.msg-bub').textContent = 'Please confirm the recipient in voice mode (or open voice), sir.';
+        el.querySelector('.msg-bub').textContent = 'Confirm contact name and email in voice panel, sir.';
         openVoice();
-        await showEmailSendConfirm(action, { el, replyLang: d.language === 'ta' ? 'ta' : 'en' });
+        await showEmailSendConfirm(action, {
+          el,
+          replyLang: d.language === 'ta' ? 'ta' : 'en',
+          userMessage: text
+        });
         return;
       }
     } catch(e) {}
