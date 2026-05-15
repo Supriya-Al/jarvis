@@ -22,7 +22,7 @@ console.log(
 );
 console.log(
   'GEMINI_MODEL:',
-  (process.env.GEMINI_MODEL || 'gemini-2.0-flash').trim()
+  (process.env.GEMINI_MODEL || 'gemini-1.5-flash + auto-fallbacks').trim()
 );
 console.log('GOOGLE_CLIENT_ID:', process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_SECRET:', process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING');
@@ -626,8 +626,39 @@ function shouldFallbackWebSearch(message, liveContext) {
 // ─────────────────────────────────────────────
 // GOOGLE GEMINI (Generative Language API)
 // Env: GEMINI_API_KEY — https://aistudio.google.com/apikey
-// Optional: GEMINI_MODEL (default gemini-2.0-flash), e.g. gemini-1.5-flash
+// Optional: GEMINI_MODEL (default gemini-1.5-flash). Auto-fallbacks try other IDs if 404 / "not available".
 // ─────────────────────────────────────────────
+
+/** If your key cannot use an ID, Gemini returns NOT_FOUND — try the next. */
+const FALLBACK_MODELS = Object.freeze([
+  'gemini-1.5-flash',
+  'gemini-1.5-flash-8b',
+  'gemini-1.5-pro',
+  'gemini-2.5-flash',
+  'gemini-flash-latest',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro'
+]);
+
+function geminiModelsToTry(primary) {
+  const p = String(primary || 'gemini-1.5-flash').trim();
+  const out = [p];
+  for (const m of FALLBACK_MODELS) {
+    if (!out.includes(m)) out.push(m);
+  }
+  return out;
+}
+
+function isGeminiModelUnavailable(res) {
+  if (res.status !== 404) return false;
+  const msg = String(res.data?.error?.message || '').toLowerCase();
+  return (
+    res.data?.error?.status === 'NOT_FOUND' ||
+    msg.includes('not found') ||
+    msg.includes('not available') ||
+    msg.includes('no longer available')
+  );
+}
 
 function extractGeminiText(data) {
   const cand = data?.candidates?.[0];
@@ -641,119 +672,118 @@ function extractGeminiText(data) {
 
 async function callGemini(message, systemPrompt) {
   const key = (process.env.GEMINI_API_KEY || '').trim();
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.0-flash').trim();
+  const preferred = (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim();
 
   if (!key) {
     console.error('GEMINI_API_KEY is missing or empty in environment');
     return 'AI service error';
   }
 
-  const url =
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}` +
-    ':generateContent?key=' + encodeURIComponent(key);
+  const models = geminiModelsToTry(preferred);
+  const userText = String(message || '');
+  const mergedText =
+    `[System instructions]\n${systemPrompt}\n\n[User]\n${userText}`;
 
   const payload = {
     systemInstruction: { parts: [{ text: systemPrompt }] },
-    contents: [{ role: 'user', parts: [{ text: String(message || '') }] }],
+    contents: [{ role: 'user', parts: [{ text: userText }] }],
     generationConfig: {
       temperature: 0.7,
       maxOutputTokens: 1024
     }
   };
 
-  try {
-    const res = await axios.post(url, payload, {
-      headers: { 'Content-Type': 'application/json' },
-      validateStatus: () => true
-    });
+  const mergedPayload = {
+    contents: [{ role: 'user', parts: [{ text: mergedText }] }],
+    generationConfig: {
+      temperature: 0.7,
+      maxOutputTokens: 1024
+    }
+  };
 
-    if (res.status !== 200) {
-      const body =
-        typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
-      console.error('--- Gemini API error ---');
-      console.error('HTTP:', res.status);
-      console.error('Response:', body);
-      console.error('--- end Gemini error ---');
-      try {
-        const merged =
-          `[System instructions]\n${systemPrompt}\n\n[User]\n${String(message || '')}`;
-        const res2 = await axios.post(
-          url,
-          {
-            contents: [{ role: 'user', parts: [{ text: merged }] }],
-            generationConfig: {
-              temperature: 0.7,
-              maxOutputTokens: 1024
-            }
-          },
-          { headers: { 'Content-Type': 'application/json' }, validateStatus: () => true }
-        );
-        if (res2.status === 200) {
-          const t2 = extractGeminiText(res2.data);
-          if (t2) {
-            console.log('[Gemini] OK (merged prompt after HTTP ' + res.status + ') — length:', t2.length);
-            return t2;
-          }
-        }
-      } catch (mergeErr) {
-        console.error('Gemini merged fallback failed:', mergeErr.message);
-      }
-      return 'AI service error';
-    }
-
-    const promptBlock = res.data?.promptFeedback?.blockReason;
-    if (promptBlock) {
-      console.warn('[Gemini] Prompt blocked:', promptBlock);
-      return 'I cannot respond to that request, sir.';
-    }
-    const finish = res.data?.candidates?.[0]?.finishReason;
-    if (finish === 'SAFETY') {
-      console.warn('[Gemini] Candidate finish: SAFETY');
-      return 'I cannot respond to that request, sir.';
-    }
-
-    let text = extractGeminiText(res.data);
-    if (!text) {
-      console.warn('[Gemini] Empty candidates:', JSON.stringify(res.data).slice(0, 500));
-      return 'AI service error';
-    }
-    console.log('[Gemini] OK — response length:', text.length);
-    return text;
-  } catch (e) {
-    const body = e.response?.data;
-    console.error('--- Gemini request error ---');
-    console.error('Message:', e.message);
-    console.error(
-      'Response:',
-      body !== undefined && body !== null
-        ? (typeof body === 'string' ? body : JSON.stringify(body, null, 2))
-        : '(no response body)'
-    );
-    console.error('--- end Gemini error ---');
+  for (let mi = 0; mi < models.length; mi++) {
+    const model = models[mi];
+    const url =
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}` +
+      ':generateContent?key=' + encodeURIComponent(key);
 
     try {
-      const merged = `[System instructions]\n${systemPrompt}\n\n[User]\n${message}`;
-      const res2 = await axios.post(
-        url,
-        {
-          contents: [{ role: 'user', parts: [{ text: merged }] }],
-          generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 1024
-          }
-        },
-        { headers: { 'Content-Type': 'application/json' } }
-      );
-      const t2 = extractGeminiText(res2.data);
-      if (t2) {
-        console.log('[Gemini] OK (fallback merged prompt) — length:', t2.length);
-        return t2;
+      let res = await axios.post(url, payload, {
+        headers: { 'Content-Type': 'application/json' },
+        validateStatus: () => true
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        const body =
+          typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
+        console.error('[Gemini] Auth/API error — check GEMINI_API_KEY & Generative Language API enabled:', res.status, body.slice(0, 800));
+        return 'AI service error';
       }
-    } catch (e2) {
-      console.error('Gemini fallback failed:', e2.message);
+
+      if (isGeminiModelUnavailable(res)) {
+        console.warn(`[Gemini] Model "${model}" not available for this key — trying fallback…`);
+        continue;
+      }
+
+      if (res.status !== 200) {
+        const mergedRes = await axios.post(url, mergedPayload, {
+          headers: { 'Content-Type': 'application/json' },
+          validateStatus: () => true
+        });
+        res = mergedRes;
+      }
+
+      if (isGeminiModelUnavailable(res)) {
+        continue;
+      }
+
+      if (res.status !== 200) {
+        const body =
+          typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
+        console.error('--- Gemini API error ---');
+        console.error('Model:', model, '| HTTP:', res.status);
+        console.error('Response:', body.slice(0, 1500));
+        console.error('--- end Gemini error ---');
+        if (mi < models.length - 1) continue;
+        return 'AI service error';
+      }
+
+      const promptBlock = res.data?.promptFeedback?.blockReason;
+      if (promptBlock) {
+        console.warn('[Gemini] Prompt blocked:', promptBlock);
+        return 'I cannot respond to that request, sir.';
+      }
+      const finish = res.data?.candidates?.[0]?.finishReason;
+      if (finish === 'SAFETY') {
+        console.warn('[Gemini] Candidate finish: SAFETY');
+        return 'I cannot respond to that request, sir.';
+      }
+
+      const text = extractGeminiText(res.data);
+      if (!text) {
+        console.warn('[Gemini] Empty output model=', model, ':', JSON.stringify(res.data).slice(0, 600));
+        if (mi < models.length - 1) continue;
+        return 'AI service error';
+      }
+
+      console.log('[Gemini] OK — model:', model, '| response length:', text.length);
+      return text;
+    } catch (e) {
+      const body = e.response?.data;
+      console.error('[Gemini] Request failed model=', model, '|', e.message);
+      if (body) {
+        console.error(
+          'Response:',
+          typeof body === 'string' ? body : JSON.stringify(body, null, 2).slice(0, 1200)
+        );
+      }
+      if (mi < models.length - 1) continue;
+      return 'AI service error';
     }
-    return 'AI service error';
   }
+
+  console.error('[Gemini] All model fallbacks failed. Set GEMINI_MODEL in .env to an ID from https://ai.google.dev/gemini-api/docs/models');
+  return 'AI service error';
 }
 
 function buildJarvisSystemPrompt(replyLangDirective, liveContext) {
