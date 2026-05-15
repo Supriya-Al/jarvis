@@ -56,10 +56,10 @@ console.log('RENDER:', process.env.RENDER ? 'yes — persist Google token via GO
 console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolkata if host is UTC, else system TZ)');
 const searchCfgBoot = getGoogleSearchConfig();
 console.log(
-  'GOOGLE_SEARCH (live web + RFQ):',
+  'GOOGLE_SEARCH (optional CSE):',
   searchCfgBoot.configured
-    ? `CONFIGURED (key len ${searchCfgBoot.key.length}, cx ${searchCfgBoot.cx.slice(0, 6)}…) — enable Custom Search API in Cloud Console`
-    : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID in .env or Render)'
+    ? `SET (cx ${searchCfgBoot.cx.slice(0, 6)}…) — RFQ also uses Gemini search + DuckDuckGo fallback`
+    : 'not set — RFQ uses GEMINI_API_KEY web search + DuckDuckGo (no Custom Search API needed)'
 );
 console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
 console.log(
@@ -74,34 +74,17 @@ console.log(
     : 'OFF — set RFQ_SMTP_USER + RFQ_SMTP_PASS (Gmail App Password)'
 );
 console.log('RFQ UI: /rfq');
-if (searchCfgBoot.configured) {
-  axios
-    .get('https://www.googleapis.com/customsearch/v1', {
-      params: {
-        key: searchCfgBoot.key,
-        cx: searchCfgBoot.cx,
-        q: 'test',
-        num: 1
-      },
-      timeout: 12000
-    })
-    .then((r) => {
-      if (r.data?.error) {
-        console.log('⚠️  GOOGLE SEARCH TEST FAILED:', r.data.error.message);
-        console.log(
-          '    → Create API key in the SAME project where Custom Search API is enabled (jarvis), not an old project.'
-        );
+{
+  const { searchWebItemsWithPlatformFallback, getLastSearchProvider } = require('./lib/rfq-search');
+  searchWebItemsWithPlatformFallback('water bottle supplier test', { product: 'water bottles' }, 5)
+    .then((items) => {
+      if (items.length) {
+        console.log(`✅ RFQ search OK (provider: ${getLastSearchProvider()}, ${items.length} hits)`);
       } else {
-        console.log('✅ Google Custom Search API working');
+        console.log('⚠️  RFQ search test: 0 results');
       }
     })
-    .catch((e) => {
-      const msg = e.response?.data?.error?.message || e.message;
-      console.log('⚠️  GOOGLE SEARCH TEST FAILED:', msg);
-      console.log(
-        '    → Create API key in project jarvis: https://console.cloud.google.com/apis/credentials?project=cellular-ratio-496310-u8'
-      );
-    });
+    .catch((e) => console.log('⚠️  RFQ search test:', e.message));
 }
 console.log('===============================\n');
 

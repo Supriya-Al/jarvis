@@ -44,41 +44,32 @@ function registerRfqRoutes(app, { callGemini }) {
       smtpConfigured: smtpReady(),
       smtpUser: smtp.user ? smtp.user.replace(/(.{2}).+(@.+)/, '$1***$2') : null,
       searchConfigured: require('../lib/search-env').getGoogleSearchConfig().configured,
-      geminiConfigured: !!(process.env.GEMINI_API_KEY || '').trim()
+      geminiConfigured: !!(process.env.GEMINI_API_KEY || '').trim(),
+      searchNote: 'Custom Search API optional — RFQ uses Gemini web search or DuckDuckGo if CSE fails'
     });
   });
 
   app.get('/api/rfq/test-search', async (req, res) => {
-    const axios = require('axios');
-    const { getGoogleSearchConfig } = require('../lib/search-env');
-    const { key, cx, configured } = getGoogleSearchConfig();
-    if (!configured) {
-      return res.json({ ok: false, error: 'GOOGLE_SEARCH_API_KEY or GOOGLE_SEARCH_ENGINE_ID missing' });
-    }
-    try {
-      const { data } = await axios.get('https://www.googleapis.com/customsearch/v1', {
-        params: { key, cx, q: 'water bottle supplier indiamart', num: 2 },
-        timeout: 15000
-      });
-      if (data.error) {
-        return res.json({ ok: false, error: data.error.message, hint: 'API key project must match where Custom Search API is enabled' });
-      }
-      return res.json({
-        ok: true,
-        resultCount: (data.items || []).length,
-        sample: (data.items || []).map((i) => i.title).slice(0, 2)
-      });
-    } catch (e) {
-      const err = e.response?.data?.error;
+    const { searchWebItemsWithPlatformFallback, getLastSearchProvider, searchConfigHelp } = require('../lib/rfq-search');
+    const items = await searchWebItemsWithPlatformFallback(
+      'water bottle distributor indiamart supplier',
+      { product: 'water bottles', regions: ['India', 'China'] },
+      5
+    );
+    const provider = getLastSearchProvider();
+    if (!items.length) {
       return res.json({
         ok: false,
-        error: err?.message || e.message,
-        hint:
-          err?.status === 'PERMISSION_DENIED'
-            ? 'Create a NEW API key in the same Cloud project where Custom Search API shows Enabled (jarvis / cellular-ratio-496310-u8)'
-            : undefined
+        error: searchConfigHelp() || 'No results',
+        hint: 'Set GEMINI_API_KEY on Render — Custom Search API is optional'
       });
     }
+    return res.json({
+      ok: true,
+      provider,
+      resultCount: items.length,
+      sample: items.map((i) => ({ title: i.title, link: i.link }))
+    });
   });
 
   app.post('/api/rfq/detect-intent', (req, res) => {

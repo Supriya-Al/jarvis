@@ -2,7 +2,11 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const nodemailer = require('nodemailer');
-const { getGoogleSearchConfig } = require('../lib/search-env');
+const {
+  searchWebItemsWithPlatformFallback,
+  searchConfigHelp,
+  getLastSearchProvider
+} = require('../lib/rfq-search');
 
 const PLATFORMS = [
   { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
@@ -69,55 +73,6 @@ function getSmtpConfig() {
 function smtpReady() {
   const c = getSmtpConfig();
   return !!(c.user && c.pass && c.from);
-}
-
-let lastSearchApiError = null;
-
-async function googleSearchItems(query, num = 8) {
-  const { key, cx, configured } = getGoogleSearchConfig();
-  if (!configured) {
-    lastSearchApiError = 'GOOGLE_SEARCH_API_KEY or GOOGLE_SEARCH_ENGINE_ID not set in environment / .env';
-    return [];
-  }
-  const q = String(query || '').trim().slice(0, 240);
-  if (!q) return [];
-  try {
-    const { data } = await axios.get('https://www.googleapis.com/customsearch/v1', {
-      params: { key, cx, q, num: Math.min(Math.max(num, 1), 10) },
-      timeout: 15000
-    });
-    if (data.error) {
-      lastSearchApiError = data.error.message || JSON.stringify(data.error);
-      console.error('[RFQ] Custom Search API error:', lastSearchApiError);
-      return [];
-    }
-    lastSearchApiError = null;
-    return (data.items || []).map((it) => ({
-      title: it.title || '',
-      link: it.link || '',
-      snippet: (it.snippet || '').replace(/\s+/g, ' ').trim()
-    }));
-  } catch (e) {
-    const msg = e.response?.data?.error?.message || e.message;
-    lastSearchApiError = msg;
-    console.error('[RFQ] Custom Search:', msg);
-    return [];
-  }
-}
-
-function searchConfigHelp() {
-  if (lastSearchApiError && /does not have the access|PERMISSION_DENIED|access not configured/i.test(lastSearchApiError)) {
-    return (
-      'Your GOOGLE_SEARCH_API_KEY is from a DIFFERENT Google Cloud project than where you enabled Custom Search API. ' +
-      'Fix: open project "jarvis" (cellular-ratio-496310-u8) → APIs & Services → Credentials → Create API key → ' +
-      'paste into GOOGLE_SEARCH_API_KEY in .env and Render, then redeploy. ' +
-      'Keep GOOGLE_SEARCH_ENGINE_ID from https://programmablesearchengine.google.com/ (search entire web).'
-    );
-  }
-  if (lastSearchApiError && /invalid|API key not valid/i.test(lastSearchApiError)) {
-    return 'GOOGLE_SEARCH_API_KEY is invalid — create a key in Google Cloud with Custom Search API enabled.';
-  }
-  return lastSearchApiError || '';
 }
 
 function extractEmailsFromHtml(html) {
@@ -224,7 +179,7 @@ async function searchSuppliers(intent) {
 
   for (const { platform, platformName, query } of queries) {
     if (suppliers.length >= 30) break;
-    const items = await googleSearchItems(query, 8);
+    const items = await searchWebItemsWithPlatformFallback(query, intent, 8);
     for (const it of items) {
       if (!it.link || seenLinks.has(it.link)) continue;
       const link = it.link.toLowerCase();
@@ -474,8 +429,11 @@ function formatRfqSummary(campaign, sendResult) {
   if (i.budgetInr != null) budget.push(`INR ${i.budgetInr}`);
   lines.push(`Budget: ${budget.length ? budget.join(' / ') : '—'}`);
   lines.push('');
+  const provider = campaign.searchProvider
+    ? ` (via ${campaign.searchProvider.replace(/-/g, ' ')})`
+    : '';
   lines.push(
-    `Platforms searched: IndiaMART, Alibaba, Made-in-China · Found ${campaign.counts?.discovered || 0} listings · ${campaign.counts?.withEmail || 0} with email`
+    `Platforms searched: IndiaMART, Alibaba, Made-in-China${provider} · Found ${campaign.counts?.discovered || 0} listings · ${campaign.counts?.withEmail || 0} with email`
   );
   lines.push(`Top 10 filtered → Top 5 ranked for RFQ.`);
 
@@ -505,18 +463,19 @@ function formatRfqSummary(campaign, sendResult) {
 
 async function runRfqPipeline(userMessage, callGeminiJson) {
   const warnings = [];
-  if (!getGeminiApiKeyFromEnv()) warnings.push('GEMINI_API_KEY missing — AI steps may fail.');
-  const searchCfg = getGoogleSearchConfig();
-  if (!searchCfg.configured) {
-    warnings.push('GOOGLE_SEARCH_API_KEY or GOOGLE_SEARCH_ENGINE_ID missing — add both to .env or Render Environment.');
+  if (!getGeminiApiKeyFromEnv()) {
+    warnings.push('GEMINI_API_KEY missing — set at https://aistudio.google.com/apikey (used for AI + web search fallback).');
   }
 
   const intent = await parseUserIntent(userMessage, callGeminiJson);
   let suppliers = await searchSuppliers(intent);
+  const searchProvider = getLastSearchProvider();
   if (!suppliers.length) {
     const help = searchConfigHelp();
     if (help) warnings.push(help);
-    else warnings.push('No supplier listings returned from Google Custom Search — check API key and Search Engine ID (cx).');
+    else warnings.push('No supplier listings found via web search.');
+  } else if (searchProvider) {
+    console.log('[RFQ] search provider:', searchProvider, '| suppliers:', suppliers.length);
   }
 
   suppliers = await enrichSuppliersWithEmails(suppliers, 18);
@@ -531,6 +490,7 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     intent,
     userMessage,
     warnings,
+    searchProvider: getLastSearchProvider(),
     counts: {
       discovered: suppliers.length,
       withEmail: suppliers.filter((s) => s.email).length,
