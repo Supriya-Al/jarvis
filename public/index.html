@@ -458,6 +458,7 @@ header{
   font-family:'Share Tech Mono',monospace;
 }
 #vo-debug-log.show{display:block;}
+.vo-email-send textarea.vo-confirm-edit{min-height:72px;resize:vertical;}
 
 /* HTTPS WARNING BANNER */
 #https-warning{
@@ -643,6 +644,17 @@ header{
         <button type="button" class="vo-btn stop-spk" id="vo-confirm-retry">↻ RE-LISTEN</button>
       </div>
     </div>
+    <div id="vo-email-send" class="vo-confirm vo-email-send">
+      <div class="vo-confirm-lbl">CONFIRM EMAIL BEFORE SEND</div>
+      <div class="vo-confirm-raw" id="vo-email-send-preview"></div>
+      <input type="text" class="vo-confirm-edit" id="vo-email-to" placeholder="recipient@email.com" spellcheck="false" />
+      <input type="text" class="vo-confirm-edit" id="vo-email-subject" placeholder="Subject" />
+      <textarea class="vo-confirm-edit" id="vo-email-body" rows="3" placeholder="Message"></textarea>
+      <div class="vo-confirm-actions">
+        <button type="button" class="vo-btn mic" id="vo-email-send-ok">✓ SEND EMAIL</button>
+        <button type="button" class="vo-btn stop-spk" id="vo-email-send-cancel">✕ CANCEL</button>
+      </div>
+    </div>
     <div class="vo-transcript-wrap" id="vo-transcript"></div>
   </div>
 
@@ -652,7 +664,7 @@ header{
       <button type="button" class="vo-btn mic" id="vo-mic-btn">● START LISTENING</button>
       <button type="button" class="vo-btn stop-spk" id="vo-stop-btn">◼ STOP SPEAKING</button>
     </div>
-    <div class="vo-hint">SAY: "READ MY EMAILS" · "SEND EMAIL TO [NAME]" — FOR ADDRESSES, TRY: "USERNAME AT GMAIL DOT COM" (CLEARER FOR SPEECH ENGINES)</div>
+    <div class="vo-hint">WAIT ~3 SEC AFTER YOU FINISH SPEAKING. EMAILS ARE CONFIRMED BEFORE SEND. TRY USERNAME AT GMAIL DOT COM.</div>
   </div>
 </div>
 
@@ -990,6 +1002,10 @@ let voiceResultDone = false;
 /** Mobile continuous SR: accumulate finals until pause, then stop() */
 let mobileSpeechBuffer = '';
 let mobileSpeechTimer = null;
+/** Mobile: wait longer before cutting off; short junk fragments wait even longer */
+const MOBILE_SR_PAUSE_MS = 3000;
+const MOBILE_SR_PAUSE_SHORT_MS = 4500;
+let pendingEmailSendAction = null;
 /** Next Web Speech `lang` — follows last utterance script (Tamil vs English) */
 let voiceRecognitionLang = 'en-IN';
 const VOICE_DEBUG = (() => {
@@ -1050,12 +1066,47 @@ function needsVoiceConfirm(raw, normalized) {
   const r = String(raw || '').trim();
   const n = String(normalized || '').trim();
   if (!r) return false;
-  if (!looksLikeSendEmailIntent(n) && !looksLikeSendEmailIntent(r)) return false;
-  if (hasPlausibleEmail(n)) return false;
-  if (r !== n) return true;
-  if (/\b(at|dot)\b.*\b(gmail|yahoo|hotmail|outlook)\b/i.test(r)) return true;
-  if (/\bgmail\.com\b/i.test(r) && !/@/.test(r)) return true;
+  if (/\b(read|show|list|check|open)\b.*\b(email|mail|inbox)\b/i.test(n) ||
+      /\b(read|show|list|check|open)\b.*\b(email|mail|inbox)\b/i.test(r)) return false;
+  const emailish = hasPlausibleEmail(n) || hasPlausibleEmail(r) ||
+    /\b(at|dot)\b.*\b(gmail|yahoo|hotmail|outlook)\b/i.test(r + ' ' + n) ||
+    /\bgmail\.com\b/i.test(r + ' ' + n);
+  const sending = /\b(send|compose|write|transmit)\b/i.test(n + ' ' + r) ||
+    /மின்னஞ்சல்.*அனுப்ப|அனுப்பு.*மின்னஞ்சல்/i.test(n + ' ' + r);
+  if (sending || emailish) return true;
+  if (looksLikeSendEmailIntent(n) || looksLikeSendEmailIntent(r)) return true;
+  if (r !== n && emailish) return true;
   return false;
+}
+
+const MOBILE_SR_JUNK_WORDS = new Set([
+  'tell', 'the', 'a', 'an', 'to', 'ok', 'hey', 'hi', 'hello', 'send', 'mail', 'email',
+  'please', 'can', 'you', 'i', 'my', 'me', 'sir', 'and', 'or', 'but', 'so', 'um', 'uh'
+]);
+
+function mobileBufferTooShort(t) {
+  const s = String(t || '').trim();
+  if (!s) return true;
+  if (hasPlausibleEmail(s)) return false;
+  const words = s.split(/\s+/).filter(Boolean);
+  if (words.length >= 3) return false;
+  if (words.length === 2 && s.length >= 10) return false;
+  if (s.length >= 22) return false;
+  if (words.length === 1 && MOBILE_SR_JUNK_WORDS.has(words[0].toLowerCase())) return true;
+  if (words.length === 1 && s.length < 6) return true;
+  return words.length < 2 && s.length < 14;
+}
+
+function scheduleMobileSpeechStop() {
+  clearTimeout(mobileSpeechTimer);
+  const buf = mobileSpeechBuffer.replace(/\s+/g, ' ').trim();
+  const delay = mobileBufferTooShort(buf) ? MOBILE_SR_PAUSE_SHORT_MS : MOBILE_SR_PAUSE_MS;
+  mobileSpeechTimer = setTimeout(() => {
+    mobileSpeechTimer = null;
+    try {
+      if (recognition) recognition.stop();
+    } catch (err) {}
+  }, delay);
 }
 
 function escapeHtml(s) {
@@ -1065,6 +1116,17 @@ function escapeHtml(s) {
 function hideVoiceConfirm() {
   const panel = document.getElementById('vo-confirm');
   if (panel) panel.classList.remove('show');
+}
+
+function hideEmailSendConfirm() {
+  const panel = document.getElementById('vo-email-send');
+  if (panel) panel.classList.remove('show');
+  pendingEmailSendAction = null;
+}
+
+function extractEmailFromText(s) {
+  const m = String(s || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+  return m ? m[0].toLowerCase() : '';
 }
 
 function showVoiceConfirm(raw, normalized) {
@@ -1122,6 +1184,14 @@ window.addEventListener('DOMContentLoaded', () => {
     hideVoiceConfirm();
     voiceResultDone = false;
     toggleListen();
+  });
+  const emailOk = document.getElementById('vo-email-send-ok');
+  const emailCancel = document.getElementById('vo-email-send-cancel');
+  if (emailOk) emailOk.addEventListener('click', () => { void executePendingEmailSend(); });
+  if (emailCancel) emailCancel.addEventListener('click', () => {
+    hideEmailSendConfirm();
+    setOrbState('idle');
+    toast('Email send cancelled, sir.', 'info');
   });
 });
 
@@ -1267,6 +1337,7 @@ function closeVoice() {
   stopListening({ flushMobileBuffer: false });
   stopSpeaking();
   hideVoiceConfirm();
+  hideEmailSendConfirm();
   document.getElementById('voice-overlay').classList.remove('open');
   document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
   const vs = document.getElementById('voice-status');
@@ -1374,13 +1445,7 @@ function startListening() {
           mobileSpeechBuffer += pickBestFromSpeechResult(e.results[i]);
         }
       }
-      clearTimeout(mobileSpeechTimer);
-      mobileSpeechTimer = setTimeout(() => {
-        mobileSpeechTimer = null;
-        try {
-          if (recognition) recognition.stop();
-        } catch (err) {}
-      }, 1650);
+      scheduleMobileSpeechStop();
       return;
     }
 
@@ -1432,9 +1497,12 @@ function startListening() {
     if (IS_MOBILE && !voiceResultDone) {
       const t = mobileSpeechBuffer.replace(/\s+/g, ' ').trim();
       mobileSpeechBuffer = '';
-      if (t) {
+      if (t && !mobileBufferTooShort(t)) {
         voiceResultDone = true;
         await commitVoiceUserText(t);
+      } else if (t && mobileBufferTooShort(t)) {
+        toast('That was too short — tap the orb and say your full sentence, sir.', 'info');
+        voiceResultDone = false;
       }
     }
     if (!isSpeaking) setOrbState('idle');
@@ -1463,9 +1531,93 @@ function stopListening(opts = {}) {
   flatWave();
   if (!isSpeaking) setOrbState('idle');
   // User tapped STOP: commit buffered finals before debounce fires (not on overlay close).
-  if (flush && IS_MOBILE && buf && !voiceResultDone) {
+  if (flush && IS_MOBILE && buf && !voiceResultDone && !mobileBufferTooShort(buf)) {
     voiceResultDone = true;
     void commitVoiceUserText(buf).catch(() => {});
+  }
+}
+
+async function showEmailSendConfirm(action, opts = {}) {
+  const panel = document.getElementById('vo-email-send');
+  const preview = document.getElementById('vo-email-send-preview');
+  const toInp = document.getElementById('vo-email-to');
+  const subInp = document.getElementById('vo-email-subject');
+  const bodyInp = document.getElementById('vo-email-body');
+  if (!panel || !toInp) return false;
+
+  pendingEmailSendAction = { action, el: opts.el || null, replyLang: opts.replyLang || 'en' };
+  let resolved = { email: action.to, name: action.to, source: 'pending' };
+  try {
+    const r = await fetch('/api/jarvis/resolve-recipient', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: action.to })
+    });
+    if (r.ok) resolved = await r.json();
+    else {
+      const explicit = extractEmailFromText(action.to);
+      if (explicit) resolved = { email: explicit, name: explicit, source: 'direct' };
+    }
+  } catch (e) {
+    const explicit = extractEmailFromText(action.to);
+    if (explicit) resolved = { email: explicit, name: explicit, source: 'direct' };
+  }
+
+  const email = resolved.email || action.to;
+  toInp.value = email;
+  subInp.value = action.subject || '';
+  bodyInp.value = action.body || '';
+  if (preview) {
+    preview.innerHTML = 'Will send to: <strong>' + escapeHtml(email) + '</strong>' +
+      (resolved.source && resolved.source !== 'direct' ? ' <span style="opacity:0.6">(via ' + escapeHtml(resolved.source) + ')</span>' : '') +
+      '<br>Edit the address below if this is wrong.';
+  }
+  panel.classList.add('show');
+  hideVoiceConfirm();
+  setOrbState('idle');
+  return true;
+}
+
+async function executePendingEmailSend() {
+  if (!pendingEmailSendAction) return;
+  const { action, el, replyLang } = pendingEmailSendAction;
+  const to = String(document.getElementById('vo-email-to')?.value || '').trim();
+  const subject = String(document.getElementById('vo-email-subject')?.value || '').trim();
+  const body = String(document.getElementById('vo-email-body')?.value || '').trim();
+  if (!to || !subject || !body) {
+    toast('To, subject, and message are required, sir.', 'error');
+    return;
+  }
+  hideEmailSendConfirm();
+  const forceEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) ? to : undefined;
+  if (el) el.querySelector('.msg-bub').textContent = '⏳ Transmitting to ' + to + ', sir...';
+  addVoiceLine('jarvis', 'Transmitting message, sir...');
+  setOrbState('thinking');
+  try {
+    const sr = await fetch('/api/jarvis/send-from-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: action.to, subject, body, forceEmail })
+    });
+    let reply;
+    if (sr.ok) {
+      const data = await sr.json();
+      const sentTo = data.to || to;
+      reply = action.confirmation || `Transmission complete, sir. Your message has been sent to ${sentTo}.`;
+      if (el) el.querySelector('.msg-bub').textContent = '✅ ' + reply;
+      toast('Email sent successfully, sir.', 'success');
+    } else {
+      const err = await sr.json().catch(() => ({}));
+      reply = `I encountered an issue transmitting your message, sir: ${err.error || sr.status}`;
+      if (el) el.querySelector('.msg-bub').textContent = '⚠️ ' + reply;
+    }
+    addVoiceLine('jarvis', reply);
+    speakReply(reply, replyLang);
+    if (el) document.getElementById('chat-msgs').scrollTop = 99999;
+  } catch (e) {
+    const reply = 'Transmission failed, sir. Please check your connection.';
+    if (el) el.querySelector('.msg-bub').textContent = '⚠️ ' + reply;
+    speakReply(reply, replyLang);
   }
 }
 
@@ -1637,25 +1789,9 @@ async function processVoiceQuery(text) {
     const match = reply.match(/\{[\s\S]*?"action"\s*:\s*"send_email"[\s\S]*?\}/);
     if (match) {
       const action = JSON.parse(match[0]);
-      el.querySelector('.msg-bub').textContent = '⏳ Transmitting to ' + action.to + ', sir...';
-      addVoiceLine('jarvis', 'Transmitting message, sir...');
-      const sr = await fetch('/api/jarvis/send-from-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ to: action.to, subject: action.subject, body: action.body })
-      });
-      if (sr.ok) {
-        reply = action.confirmation || `Transmission complete, sir. Your message has been sent to ${action.to}.`;
-        el.querySelector('.msg-bub').textContent = '✅ ' + reply;
-        toast('Email sent successfully, sir.', 'success');
-      } else {
-        const err = await sr.json();
-        reply = `I encountered an issue transmitting your message, sir: ${err.error}`;
-        el.querySelector('.msg-bub').textContent = '⚠️ ' + reply;
-      }
-      addVoiceLine('jarvis', reply);
-      speakReply(reply, replyLang);
-      document.getElementById('chat-msgs').scrollTop = 99999;
+      el.querySelector('.msg-bub').textContent = 'Please confirm the recipient and message below, sir.';
+      addVoiceLine('jarvis', 'Please confirm the email details before I transmit, sir.');
+      await showEmailSendConfirm(action, { el, replyLang });
       return;
     }
   } catch(e) {}
@@ -1831,22 +1967,9 @@ async function askJarvis(text) {
       const jsonMatch = reply.match(/\{[\s\S]*?"action"\s*:\s*"send_email"[\s\S]*?\}/);
       if (jsonMatch) {
         const action = JSON.parse(jsonMatch[0]);
-        el.querySelector('.msg-bub').textContent = '⏳ Transmitting message to ' + action.to + ', sir...';
-        const sr = await fetch('/api/jarvis/send-from-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ to: action.to, subject: action.subject, body: action.body })
-        });
-        if (sr.ok) {
-          reply = action.confirmation || `Transmission complete, sir. Your message has been sent to ${action.to}.`;
-          el.querySelector('.msg-bub').textContent = '✅ ' + reply;
-          toast('Email sent successfully, sir.', 'success');
-        } else {
-          const err = await sr.json();
-          reply = `I encountered an issue transmitting your message, sir: ${err.error}`;
-          el.querySelector('.msg-bub').textContent = '⚠️ ' + reply;
-        }
-        document.getElementById('chat-msgs').scrollTop = 99999;
+        el.querySelector('.msg-bub').textContent = 'Please confirm the recipient in voice mode (or open voice), sir.';
+        openVoice();
+        await showEmailSendConfirm(action, { el, replyLang: d.language === 'ta' ? 'ta' : 'en' });
         return;
       }
     } catch(e) {}

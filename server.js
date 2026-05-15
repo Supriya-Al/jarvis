@@ -698,6 +698,11 @@ async function findEmailByMailboxHeaderScan(auth, nameQuery) {
   return bestScore >= 40 ? best : null;
 }
 
+function extractEmailFromText(text) {
+  const m = String(text || '').match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+  return m ? m[0].toLowerCase() : null;
+}
+
 async function resolveRecipient(auth, nameOrEmail) {
   const raw = String(nameOrEmail || '').trim();
   if (!raw) return null;
@@ -787,6 +792,8 @@ function shouldPrefetchWebSearch(message) {
   if (/current updates?\b|give me (an? )?update|what'?s? new (in|on|with) the world/i.test(m)) return true;
   if (/weather in|stock price of|who won|election|score (for|between|of)/i.test(m)) return true;
   if (/\bwhat happened\b.*\b(today|recently|now)\b|\bwhat'?s? going on\b/i.test(m)) return true;
+  if (/\b(tell(\s+me)?\s+about|what is|who is|where is|when was|how (do|does|did)|describe|explain|history of|facts about|information about)\b/i.test(m)) return true;
+  if (/\b(about|regarding)\s+[a-z\u0b80-\u0bff]{3,}/i.test(m)) return true;
   return false;
 }
 
@@ -976,18 +983,26 @@ ${replyLangDirective}
 DATA RULES:
 - Gmail and Calendar lines in the context are from the user's Google account — never invent messages or events; quote only what appears there.
 - If CURRENT_TIME lines appear at the top, the LOCAL / wall-clock block (with its stated zone, e.g. Asia/Kolkata) is the user's date and time — quote that block exactly. The UTC line is reference only — never answer "current time" using the UTC line alone.
-- If GOOGLE WEB SEARCH RESULTS appear, they are live web snippets from Google Search — answer using them, attribute as web/search results, and do not invent facts beyond those snippets. If snippets are insufficient, say so.
+- If GOOGLE WEB SEARCH RESULTS appear, they are live web snippets from Google Search — answer using them, attribute as web/search results, and do not invent facts beyond those snippets. If snippets are insufficient, say so briefly and add what you know from general knowledge.
 - If the context contains "GOOGLE WEB SEARCH: Request failed" or "API key not valid" or similar, web search did NOT run — say clearly that live search failed (configuration or API key), and do NOT present generic news as if it came from search results.
+
+GENERAL KNOWLEDGE (important):
+- Answer geography, history, culture, science, places (e.g. Thanjavur, Tamil Nadu), celebrities, and "tell me about X" using your training knowledge and any web snippets in context.
+- Do NOT refuse general questions by saying you only have access to provided context. The context supplements you; it does not limit general knowledge answers.
+- For current events and "latest" news, prefer GOOGLE WEB SEARCH snippets when present; otherwise give a helpful answer and note if information may not be the very latest.
 
 When the user asks to SEND an email (in English, Tamil, or mixed), return ONLY this JSON (no other text):
 {"action":"send_email","to":"RECIPIENT NAME OR EMAIL — use the person's display name or nickname if no @ address (e.g. Vlog Master); the server will resolve it from Google Contacts and Gmail history","subject":"SUBJECT","body":"BODY","confirmation":"SHORT CONFIRMATION IN THE USER'S LANGUAGE"}
 
-IMPORTANT: If the user gives a person's name or channel name instead of an email, put that exact phrase in "to" — the system resolves it from Google Contacts, other contacts, and sent/received mail headers.
+IMPORTANT — EMAIL RECIPIENT:
+- If the user states a full email address (contains @), put that EXACT address in "to". Never substitute a different contact or guess another email.
+- If the user gives a person's name or channel name instead of an email, put that exact phrase in "to" — the system resolves it from Google Contacts, other contacts, and sent/received mail headers.
+- The user will confirm the recipient before send; be precise.
 
 When the user asks to CREATE a calendar event, return ONLY this JSON (no other text):
 {"action":"create_event","title":"TITLE","start":"ISO_DATE","end":"ISO_DATE","description":"DESC"}
 
-For all other requests, respond in plain text using the context above (personal data + web snippets + time) as appropriate.
+For all other requests, respond helpfully in plain text. Use Gmail/Calendar context only for personal inbox/calendar questions; for general knowledge, places, and explanations, answer fully from web snippets (if any) and your knowledge.
 
 CURRENT CONTEXT:
 ${liveContext}`;
@@ -1196,6 +1211,11 @@ app.post('/api/jarvis/chat', async (req, res) => {
       // ── SEND EMAIL with recipient resolution ──
       if (parsed.action === 'send_email') {
         const gmail = getGmail(auth);
+        const toField = String(parsed.to || '').trim();
+        const explicitInMessage = extractEmailFromText(message);
+        if (explicitInMessage && toField && !toField.includes('@')) {
+          parsed.to = explicitInMessage;
+        }
         const resolved = await resolveRecipient(auth, parsed.to);
 
         if (!resolved) {
@@ -1319,6 +1339,22 @@ app.post('/api/gmail/send', async (req, res) => {
   }
 });
 
+// Preview recipient resolution before user confirms send
+app.post('/api/jarvis/resolve-recipient', async (req, res) => {
+  try {
+    const auth = await ensureGoogleAuth();
+    if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
+    const to = String(req.body?.to || '').trim();
+    if (!to) return res.status(400).json({ error: 'Missing to' });
+    const resolved = await resolveRecipient(auth, to);
+    if (!resolved) return res.status(404).json({ error: `Could not find email for "${to}"` });
+    res.json(resolved);
+  } catch (e) {
+    console.error('resolve-recipient error:', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // ─────────────────────────────────────────────
 // SEND EMAIL FROM CHAT (AI triggered)
 // ─────────────────────────────────────────────
@@ -1328,10 +1364,13 @@ app.post('/api/jarvis/send-from-chat', async (req, res) => {
     const auth = await ensureGoogleAuth();
     if (!auth) return res.status(401).json({ error: 'Not authenticated', needsAuth: true });
 
-    const { to, subject, body } = req.body;
+    const { to, subject, body, forceEmail } = req.body;
     const gmail = getGmail(auth);
+    const toResolve = (forceEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(forceEmail).trim()))
+      ? String(forceEmail).trim()
+      : to;
 
-    const resolved = await resolveRecipient(auth, to);
+    const resolved = await resolveRecipient(auth, toResolve);
     if (!resolved) return res.status(404).json({ error: `Could not find email for "${to}"` });
 
     const raw = Buffer.from(
