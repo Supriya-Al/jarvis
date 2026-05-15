@@ -664,7 +664,7 @@ header{
       <button type="button" class="vo-btn mic" id="vo-mic-btn">● START LISTENING</button>
       <button type="button" class="vo-btn stop-spk" id="vo-stop-btn">◼ STOP SPEAKING</button>
     </div>
-    <div class="vo-hint">WAIT ~3 SEC AFTER YOU FINISH SPEAKING. EMAILS ARE CONFIRMED BEFORE SEND. TRY USERNAME AT GMAIL DOT COM.</div>
+    <div class="vo-hint" id="vo-hint-main">GEMINI CLOUD VOICE: TAP ORB, SPEAK, TAP ORB AGAIN. EMAILS CONFIRMED BEFORE SEND.</div>
   </div>
 </div>
 
@@ -1006,6 +1006,14 @@ let mobileSpeechTimer = null;
 const MOBILE_SR_PAUSE_MS = 3000;
 const MOBILE_SR_PAUSE_SHORT_MS = 4500;
 let pendingEmailSendAction = null;
+/** Gemini cloud STT (records mic → server transcribes) — much better than browser STT */
+let cloudSttAvailable = false;
+let useCloudStt = false;
+let mediaRecorder = null;
+let audioChunks = [];
+let cloudRecordTimer = null;
+let cloudRecordingMime = 'audio/webm';
+const CLOUD_RECORD_MAX_MS = 45000;
 /** Next Web Speech `lang` — follows last utterance script (Tamil vs English) */
 let voiceRecognitionLang = 'en-IN';
 const VOICE_DEBUG = (() => {
@@ -1193,6 +1201,34 @@ window.addEventListener('DOMContentLoaded', () => {
     setOrbState('idle');
     toast('Email send cancelled, sir.', 'info');
   });
+
+  fetch('/api/stt/status')
+    .then((r) => r.json())
+    .then((d) => {
+      cloudSttAvailable = !!d.available;
+      try {
+        useCloudStt = cloudSttAvailable && localStorage.getItem('jarvis_cloud_stt') !== '0';
+      } catch (e) {
+        useCloudStt = cloudSttAvailable;
+      }
+      if (useCloudStt) {
+        const hint = document.querySelector('.vo-hint');
+        if (hint) {
+          hint.textContent =
+            'GEMINI CLOUD VOICE (accurate): TAP ORB → SPEAK FULL MESSAGE → TAP ORB AGAIN. EMAILS CONFIRMED BEFORE SEND.';
+        }
+        const badge = document.getElementById('mod-voice-badge');
+        const desc = document.getElementById('mod-voice-desc');
+        if (badge) {
+          badge.textContent = 'GEMINI STT';
+          badge.style.background = 'rgba(0,212,255,0.12)';
+          badge.style.color = 'var(--c)';
+          badge.style.borderColor = 'rgba(0,212,255,0.35)';
+        }
+        if (desc) desc.textContent = 'Voice uses Gemini cloud transcription (same free API key as chat).';
+      }
+    })
+    .catch(() => {});
 });
 
 // Wrap toggleListen in direct handlers so iOS sees a real user gesture
@@ -1334,7 +1370,8 @@ function openVoice() {
 }
 
 function closeVoice() {
-  stopListening({ flushMobileBuffer: false });
+  if (useCloudStt && isListening) stopCloudListening({ flush: false });
+  else stopListening({ flushMobileBuffer: false });
   stopSpeaking();
   hideVoiceConfirm();
   hideEmailSendConfirm();
@@ -1370,8 +1407,163 @@ async function setupMic() {
 
 // ── TOGGLE LISTEN ──
 function toggleListen() {
+  if (useCloudStt) {
+    if (isListening) stopCloudListening({ flush: true });
+    else void startCloudListening();
+    return;
+  }
   if (isListening) { stopListening({ flushMobileBuffer: true }); return; }
   startListening();
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const s = String(r.result || '');
+      const i = s.indexOf(',');
+      resolve(i >= 0 ? s.slice(i + 1) : s);
+    };
+    r.onerror = () => reject(new Error('Could not read audio'));
+    r.readAsDataURL(blob);
+  });
+}
+
+async function startCloudListening() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast('Microphone not available in this browser, sir.', 'error');
+    return;
+  }
+  if (!IS_HTTPS && IS_MOBILE) {
+    toast('HTTPS required for microphone on mobile, sir.', 'error');
+    return;
+  }
+  stopSpeaking();
+  hideVoiceConfirm();
+  voiceResultDone = false;
+  audioChunks = [];
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    micStream = stream;
+
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') await audioCtx.resume();
+      const source = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+    } catch (e) { analyser = null; }
+
+    let mimeType = 'audio/webm';
+    if (typeof MediaRecorder !== 'undefined') {
+      if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) mimeType = 'audio/webm;codecs=opus';
+      else if (MediaRecorder.isTypeSupported('audio/mp4')) mimeType = 'audio/mp4';
+      else if (MediaRecorder.isTypeSupported('audio/webm')) mimeType = 'audio/webm';
+    }
+    cloudRecordingMime = mimeType.split(';')[0];
+
+    mediaRecorder = new MediaRecorder(stream, { mimeType });
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) audioChunks.push(e.data);
+    };
+    mediaRecorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+      void finalizeCloudRecording();
+    };
+    mediaRecorder.onerror = () => {
+      toast('Recording error, sir.', 'error');
+      isListening = false;
+      setOrbState('idle');
+    };
+
+    mediaRecorder.start(400);
+    isListening = true;
+    setOrbState('listening');
+    const st = document.getElementById('vo-status');
+    if (st) st.textContent = 'RECORDING — TAP ORB WHEN DONE';
+    toast('Gemini cloud voice: speak, then tap orb again, sir.', 'info');
+    animateMicWave();
+
+    clearTimeout(cloudRecordTimer);
+    cloudRecordTimer = setTimeout(() => {
+      if (isListening) stopCloudListening({ flush: true });
+    }, CLOUD_RECORD_MAX_MS);
+  } catch (e) {
+    toast('Microphone access denied. Allow mic in browser settings, sir.', 'error');
+    setOrbState('idle');
+  }
+}
+
+function stopCloudListening(opts = {}) {
+  if (!mediaRecorder && !isListening) return;
+  isListening = false;
+  clearTimeout(cloudRecordTimer);
+  cloudRecordTimer = null;
+  flatWave();
+  const st = document.getElementById('vo-status');
+  if (st) st.textContent = 'TRANSCRIBING WITH GEMINI…';
+  setOrbState('thinking');
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    try { mediaRecorder.stop(); } catch (e) {
+      mediaRecorder = null;
+      if (opts.flush) void finalizeCloudRecording();
+    }
+  } else if (opts.flush && audioChunks.length) {
+    void finalizeCloudRecording();
+  } else if (!opts.flush) {
+    audioChunks = [];
+    mediaRecorder = null;
+    setOrbState('idle');
+    if (st) st.textContent = 'CLICK ORB TO SPEAK';
+  }
+}
+
+async function finalizeCloudRecording() {
+  if (voiceResultDone) return;
+  const chunks = audioChunks.splice(0);
+  mediaRecorder = null;
+  if (!chunks.length) {
+    toast('No audio captured. Tap orb and speak again, sir.', 'error');
+    setOrbState('idle');
+    document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
+    return;
+  }
+  const blob = new Blob(chunks, { type: cloudRecordingMime });
+  if (blob.size < 600) {
+    toast('Recording too short. Speak your full message, sir.', 'info');
+    voiceResultDone = false;
+    setOrbState('idle');
+    document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
+    return;
+  }
+  voiceResultDone = true;
+  setOrbState('thinking');
+  try {
+    const base64 = await blobToBase64(blob);
+    const r = await fetch('/api/stt/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audio: base64,
+        mimeType: cloudRecordingMime,
+        lang: voiceRecognitionLang
+      })
+    });
+    const d = await r.json();
+    if (!r.ok || !d.transcript) {
+      throw new Error(d.error || 'Transcription failed');
+    }
+    voiceDebugLog('Gemini STT: ' + d.transcript);
+    await commitVoiceUserText(d.transcript);
+  } catch (e) {
+    voiceResultDone = false;
+    toast('Cloud STT failed: ' + (e.message || e) + '. Set GEMINI_API_KEY on server.', 'error');
+    setOrbState('idle');
+    document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
+  }
 }
 
 // ── START LISTENING ──
@@ -1384,6 +1576,10 @@ function toggleListen() {
 // Android: continuous + interimResults so the session does not end on brief silence.
 // iOS Safari: same settings help; fake waveform avoids getUserMedia conflict.
 function startListening() {
+  if (useCloudStt) {
+    void startCloudListening();
+    return;
+  }
   if (!HAS_SR) {
     toast(IS_IOS
       ? 'Use Safari on iOS for voice recognition, sir.'

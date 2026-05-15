@@ -32,6 +32,10 @@ console.log('RENDER:', process.env.RENDER ? 'yes — persist Google token via GO
 console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolkata if host is UTC, else system TZ)');
 console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim() ? 'CONFIGURED' : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID)');
 console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
+console.log(
+  'GEMINI CLOUD STT (voice):',
+  (process.env.GEMINI_API_KEY || '').trim() ? 'AVAILABLE — uses same GEMINI_API_KEY' : 'OFF — set GEMINI_API_KEY'
+);
 console.log('===============================\n');
 
 // ─────────────────────────────────────────────
@@ -369,14 +373,123 @@ function buildReplyLanguageDirective(replyLang) {
 }
 
 // ─────────────────────────────────────────────
-// MICROSOFT EDGE TTS — FREE, NO API KEY
-// Voices: Tamil female = ta-IN-PallaviNeural
-//         English female = en-US-JennyNeural
+// GEMINI CLOUD STT — FREE (same GEMINI_API_KEY as chat)
+// Records audio on phone → transcribes on server (far better than browser STT)
 // ─────────────────────────────────────────────
 
-// ─────────────────────────────────────────────
-// MICROSOFT EDGE TTS — FREE, NO API KEY
-// ─────────────────────────────────────────────
+function normalizeAudioMime(mime) {
+  const m = String(mime || '').toLowerCase().split(';')[0].trim();
+  const ok = new Set(['audio/webm', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/flac', 'audio/aac']);
+  if (ok.has(m)) return m;
+  if (m.includes('webm')) return 'audio/webm';
+  if (m.includes('mp4') || m.includes('m4a')) return 'audio/mp4';
+  return 'audio/webm';
+}
+
+const STT_TRANSCRIBE_PROMPT = `You are a speech-to-text engine. Transcribe the audio verbatim.
+
+Rules:
+- Output ONLY the transcript text — no labels, quotes, or commentary.
+- English and Tamil: transcribe in the language(s) actually spoken.
+- Email addresses: use name@domain.com (spoken "at" → @, "dot" → .). Keep digits in addresses.
+- Do not invent words. If a fragment is unintelligible, write [unclear].
+- Do not merge unrelated phrases; keep the speaker's order.`;
+
+async function transcribeAudioWithGemini(audioBase64, mimeType, langHint) {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  if (!key) return { error: 'GEMINI_API_KEY not configured' };
+
+  const preferred = (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim();
+  const models = geminiModelsToTry(preferred);
+  const mime = normalizeAudioMime(mimeType);
+  const lang = String(langHint || 'en-IN').trim();
+  const userPart =
+    STT_TRANSCRIBE_PROMPT +
+    `\n\nBCP-47 language hint for the speaker: ${lang}`;
+
+  const payload = {
+    contents: [{
+      role: 'user',
+      parts: [
+        { inlineData: { mimeType: mime, data: audioBase64 } },
+        { text: userPart }
+      ]
+    }],
+    generationConfig: {
+      temperature: 0.15,
+      maxOutputTokens: 1024
+    }
+  };
+
+  for (let mi = 0; mi < models.length; mi++) {
+    const model = models[mi];
+    const url =
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}` +
+      ':generateContent?key=' + encodeURIComponent(key);
+
+    try {
+      const res = await axios.post(url, payload, {
+        headers: { 'Content-Type': 'application/json' },
+        validateStatus: () => true
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        return { error: 'Gemini API key invalid or Speech API disabled' };
+      }
+      if (isGeminiModelUnavailable(res)) continue;
+      if (res.status !== 200) {
+        if (mi < models.length - 1) continue;
+        const msg = res.data?.error?.message || `HTTP ${res.status}`;
+        return { error: msg };
+      }
+
+      let text = extractGeminiText(res.data).trim();
+      text = text.replace(/^```[\w]*\n?/g, '').replace(/\n?```$/g, '').trim();
+      if (!text) {
+        if (mi < models.length - 1) continue;
+        return { error: 'Empty transcription' };
+      }
+      console.log('[Gemini STT] OK model=', model, '| chars=', text.length);
+      return { transcript: text, model };
+    } catch (e) {
+      console.error('[Gemini STT] failed model=', model, e.message);
+      if (mi < models.length - 1) continue;
+      return { error: e.message };
+    }
+  }
+  return { error: 'No Gemini model available for audio transcription' };
+}
+
+app.get('/api/stt/status', (req, res) => {
+  const available = !!(process.env.GEMINI_API_KEY || '').trim();
+  res.json({
+    available,
+    provider: available ? 'gemini' : null,
+    hint: available
+      ? 'Cloud STT uses your GEMINI_API_KEY (free tier on Google AI Studio).'
+      : 'Set GEMINI_API_KEY in .env / Render to enable cloud voice transcription.'
+  });
+});
+
+app.post('/api/stt/transcribe', async (req, res) => {
+  try {
+    const { audio, mimeType, lang } = req.body || {};
+    if (!audio || typeof audio !== 'string') {
+      return res.status(400).json({ error: 'Missing audio (base64)' });
+    }
+    if (audio.length > 12_000_000) {
+      return res.status(413).json({ error: 'Audio too large — speak shorter (under ~45s)' });
+    }
+    const result = await transcribeAudioWithGemini(audio, mimeType, lang);
+    if (result.error) {
+      return res.status(502).json({ error: result.error });
+    }
+    res.json({ transcript: result.transcript, provider: 'gemini', model: result.model });
+  } catch (e) {
+    console.error('[stt/transcribe]', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
 
 // ─────────────────────────────────────────────
 // MICROSOFT EDGE TTS — FREE, NO API KEY
