@@ -46,7 +46,7 @@ if (geminiKey) {
 }
 console.log(
   'GEMINI_MODEL:',
-  (process.env.GEMINI_MODEL || 'gemini-1.5-flash + auto-fallbacks').trim()
+  (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim()
 );
 console.log('GOOGLE_CLIENT_ID:', process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_SECRET:', process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING');
@@ -459,7 +459,7 @@ async function transcribeAudioWithGemini(audioBase64, mimeType, langHint, opts =
   const key = getGeminiApiKey();
   if (!key) return { error: 'GEMINI_API_KEY not configured' };
 
-  const preferred = (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim();
+  const preferred = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
   const models = geminiModelsToTry(preferred);
   const mime = normalizeAudioMime(mimeType);
   const lang = String(langHint || 'en-IN').trim();
@@ -526,7 +526,7 @@ app.get('/api/health/ai', (req, res) => {
     gemini: {
       configured: !!key,
       keyLength: key ? key.length : 0,
-      model: (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim()
+      model: (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim()
     }
   });
 });
@@ -1059,27 +1059,10 @@ function shouldFallbackWebSearch(message, liveContext) {
 // ─────────────────────────────────────────────
 // GOOGLE GEMINI (Generative Language API)
 // Env: GEMINI_API_KEY — https://aistudio.google.com/apikey
-// Optional: GEMINI_MODEL (default gemini-1.5-flash). Auto-fallbacks if 404.
+// Optional: GEMINI_MODEL (default gemini-2.5-flash). Fallbacks: 2.0-flash, flash-latest.
 // ─────────────────────────────────────────────
 
-const GEMINI_FALLBACK_MODELS = Object.freeze([
-  'gemini-1.5-flash',
-  'gemini-1.5-flash-8b',
-  'gemini-1.5-pro',
-  'gemini-2.5-flash',
-  'gemini-flash-latest',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-pro'
-]);
-
-function geminiModelsToTry(primary) {
-  const p = String(primary || 'gemini-1.5-flash').trim();
-  const out = [p];
-  for (const m of GEMINI_FALLBACK_MODELS) {
-    if (!out.includes(m)) out.push(m);
-  }
-  return out;
-}
+const { geminiModelsToTry, DEFAULT_GEMINI_MODEL } = require('./lib/gemini-models');
 
 function isGeminiModelUnavailable(res) {
   if (res.status !== 404) return false;
@@ -1109,7 +1092,7 @@ async function callGemini(message, systemPrompt, opts = {}) {
     return 'AI service error';
   }
 
-  const preferred = (process.env.GEMINI_MODEL || 'gemini-1.5-flash').trim();
+  const preferred = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
   const models = geminiModelsToTry(preferred);
   const userText = String(message || '');
   const generationConfig = {
@@ -1147,7 +1130,6 @@ async function callGemini(message, systemPrompt, opts = {}) {
       }
 
       if (isGeminiModelUnavailable(res)) {
-        console.warn(`[Gemini] Model "${model}" not available — trying fallback…`);
         continue;
       }
 

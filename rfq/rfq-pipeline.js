@@ -12,7 +12,6 @@ const { isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
 const {
   cleanSupplierUrl,
   enrichSuppliersFromProfiles,
-  geminiFindMissingEmails,
   humanizeSlug,
   companySlugFromUrl,
   isWeakCompanyName
@@ -293,11 +292,7 @@ async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
   await enrichSuppliersFromProfiles(suppliers, limit);
   let withEmail = suppliers.filter((s) => s.email).length;
   if (withEmail < 4) {
-    await huntMissingEmails(suppliers, 8);
-    withEmail = suppliers.filter((s) => s.email).length;
-  }
-  if (withEmail < 3 && callGeminiJson) {
-    await geminiFindMissingEmails(suppliers, callGeminiJson);
+    await huntMissingEmails(suppliers, 10);
   }
   return suppliers;
 }
@@ -540,8 +535,16 @@ function formatRfqSummary(campaign, sendResult) {
   const provider = campaign.searchProvider
     ? ` (via ${campaign.searchProvider.replace(/-/g, ' ')})`
     : '';
+  const platCounts = { indiamart: 0, alibaba: 0, 'made-in-china': 0, other: 0 };
+  for (const s of campaign.top10 || []) {
+    const p = (s.platform || s.platformName || '').toLowerCase();
+    if (p.includes('indiamart')) platCounts.indiamart++;
+    else if (p.includes('alibaba')) platCounts.alibaba++;
+    else if (p.includes('made-in-china') || p.includes('made in china')) platCounts['made-in-china']++;
+    else platCounts.other++;
+  }
   lines.push(
-    `Platforms: IndiaMART, Alibaba, Made-in-China${provider} · ${campaign.counts?.discovered || 0} suppliers · ${campaign.counts?.withEmail || 0} with email`
+    `Platforms searched: Alibaba (${platCounts.alibaba}), Made-in-China (${platCounts['made-in-china']}), IndiaMART (${platCounts.indiamart})${provider} · ${campaign.counts?.discovered || 0} suppliers · ${campaign.counts?.withEmail || 0} with email`
   );
   lines.push('Ranked top 10 → selected top 5 for RFQ.');
 
