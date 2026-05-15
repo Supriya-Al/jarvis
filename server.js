@@ -16,12 +16,20 @@ const app = express();
 // ─────────────────────────────────────────────
 
 console.log('\n========== ENV CHECK ==========');
-console.log('GROQ_API_KEY:', process.env.GROQ_API_KEY ? 'FOUND' : 'MISSING');
+console.log(
+  'GEMINI_API_KEY:',
+  (process.env.GEMINI_API_KEY || '').trim() ? 'FOUND' : 'MISSING'
+);
+console.log(
+  'GEMINI_MODEL:',
+  (process.env.GEMINI_MODEL || 'gemini-2.0-flash').trim()
+);
 console.log('GOOGLE_CLIENT_ID:', process.env.GOOGLE_CLIENT_ID ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_CLIENT_SECRET:', process.env.GOOGLE_CLIENT_SECRET ? 'FOUND' : 'MISSING');
 console.log('GOOGLE_REDIRECT_URI:', process.env.GOOGLE_REDIRECT_URI || 'MISSING');
 console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolkata if host is UTC, else system TZ)');
 console.log('GOOGLE_SEARCH (live web):', (process.env.GOOGLE_SEARCH_API_KEY || '').trim() && (process.env.GOOGLE_SEARCH_ENGINE_ID || '').trim() ? 'CONFIGURED' : 'OFF (set GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_ENGINE_ID)');
+console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
 console.log('===============================\n');
 
 // ─────────────────────────────────────────────
@@ -54,7 +62,8 @@ const SCOPES = [
   'https://www.googleapis.com/auth/gmail.compose',
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/calendar.events',
-  'https://www.googleapis.com/auth/contacts.readonly'
+  'https://www.googleapis.com/auth/contacts.readonly',
+  'https://www.googleapis.com/auth/contacts.other.readonly'
 ];
 
 // ─────────────────────────────────────────────
@@ -147,6 +156,34 @@ function detectLanguageSwitch(message) {
   if (tamilTriggers.test(message)) return 'ta';
   if (englishTriggers.test(message)) return 'en';
   return null;
+}
+
+/** Infer reply language from script (Tamil Unicode vs Latin) — used every message */
+function detectMessageLanguage(text) {
+  const s = String(text || '');
+  let tamil = 0;
+  let latin = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.codePointAt(i);
+    if (c > 0xffff) i++;
+    if (c >= 0x0b80 && c <= 0x0bff) tamil++;
+    else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) latin++;
+  }
+  if (tamil >= 2 && tamil >= latin * 0.2) return 'ta';
+  if (tamil >= 1 && latin === 0) return 'ta';
+  return 'en';
+}
+
+function buildReplyLanguageDirective(replyLang) {
+  if (replyLang === 'ta') {
+    return (
+      'LANGUAGE (mandatory): The user is writing in Tamil. You MUST respond ONLY in Tamil using Tamil script (தமிழ்). ' +
+      'Do not use English for the main answer. If you return send_email JSON, put subject and body in Tamil when the user asked in Tamil.'
+    );
+  }
+  return (
+    'LANGUAGE (mandatory): The user is writing in English. Respond in clear, professional English.'
+  );
 }
 
 // ─────────────────────────────────────────────
@@ -279,138 +316,244 @@ app.post('/api/language', (req, res) => {
 });
 
 // ─────────────────────────────────────────────
-// 3-LAYER RECIPIENT RESOLUTION PIPELINE
+// RECIPIENT RESOLUTION — Contacts, connections, other contacts, Gmail headers
 // ─────────────────────────────────────────────
 
-// LAYER 1: Google Contacts
-async function findEmailByName(auth, name) {
-  try {
-    const people = google.people({ version: 'v1', auth });
-    const res = await people.people.searchContacts({
-      query: name,
-      readMask: 'names,emailAddresses',
-      pageSize: 5
+function normalizeContactQuery(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/["'`]/g, ' ')
+    .replace(/[^a-z0-9\u0b80-\u0bff\s]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseEmailFromHeader(value) {
+  if (!value) return null;
+  const v = String(value).trim();
+  const bracket = v.match(/<([^>\s]+@[^>\s]+)>/);
+  if (bracket) {
+    return {
+      email: bracket[1].trim().toLowerCase(),
+      display: v.replace(/<[^>]*>/, '').replace(/["']/g, '').replace(/\s+/g, ' ').trim()
+    };
+  }
+  const bare = v.match(/([\w.+-]+@[\w.-]+\.\w{2,})/);
+  if (bare) {
+    const email = bare[1].toLowerCase();
+    const display = v.replace(bare[0], '').replace(/["']/g, '').trim() || email.split('@')[0];
+    return { email, display };
+  }
+  return null;
+}
+
+function scoreNameMatch(displayName, queryNorm) {
+  const dn = normalizeContactQuery(displayName);
+  const qn = normalizeContactQuery(queryNorm);
+  if (!dn || !qn) return 0;
+  if (dn === qn) return 100;
+  if (dn.includes(qn) || qn.includes(dn)) return 88;
+  const qTok = qn.split(/\s+/).filter((t) => t.length > 1);
+  const dTok = dn.split(/\s+/);
+  if (!qTok.length) return 0;
+  let hits = 0;
+  for (const q of qTok) {
+    if (dTok.some((dt) => dt.includes(q) || q.includes(dt))) hits++;
+  }
+  return (hits / qTok.length) * 72;
+}
+
+async function findEmailBySearchContacts(auth, name) {
+  const people = google.people({ version: 'v1', auth });
+  const queries = [...new Set([name, name.split(/\s+/)[0], name.split(/\s+/).slice(-2).join(' ')].filter(Boolean))];
+  for (const q of queries) {
+    try {
+      const res = await people.people.searchContacts({
+        query: q,
+        readMask: 'names,emailAddresses',
+        pageSize: 10
+      });
+      const results = res.data.results || [];
+      for (const r of results) {
+        const emails = r.person?.emailAddresses;
+        if (emails?.length > 0) {
+          return {
+            email: emails[0].value,
+            name: r.person.names?.[0]?.displayName || name,
+            source: 'Google Contacts (search)'
+          };
+        }
+      }
+    } catch (e) {
+      console.error('searchContacts error:', e.message);
+    }
+  }
+  return null;
+}
+
+async function findEmailFromConnectionsList(auth, nameQuery) {
+  const people = google.people({ version: 'v1', auth });
+  const qn = normalizeContactQuery(nameQuery);
+  if (!qn) return null;
+  let pageToken;
+  let best = null;
+  let bestScore = 0;
+  for (let page = 0; page < 10; page++) {
+    const res = await people.people.connections.list({
+      resourceName: 'people/me',
+      pageSize: 100,
+      personFields: 'names,emailAddresses',
+      pageToken: pageToken || undefined,
+      sortOrder: 'LAST_MODIFIED_DESCENDING'
     });
-    const results = res.data.results || [];
-    for (const r of results) {
-      const emails = r.person?.emailAddresses;
-      if (emails?.length > 0) {
-        return {
+    const connections = res.data.connections || [];
+    for (const person of connections) {
+      const names = person.names || [];
+      const display = names.map((n) => n.displayName).filter(Boolean).join(' ') || '';
+      const emails = person.emailAddresses;
+      if (!emails?.length) continue;
+      const sc = scoreNameMatch(display, qn);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = {
           email: emails[0].value,
-          name: r.person.names?.[0]?.displayName || name,
-          source: 'Google Contacts'
+          name: display || nameQuery,
+          source: 'Google Contacts (saved)'
         };
       }
     }
-    return null;
-  } catch(e) {
-    console.error('Layer 1 (Contacts) error:', e.message);
-    return null;
+    pageToken = res.data.nextPageToken;
+    if (!pageToken) break;
   }
+  return bestScore >= 38 ? best : null;
 }
 
-// LAYER 2: Gmail Sent History
-async function findEmailFromSentHistory(auth, name) {
+async function findEmailFromOtherContacts(auth, nameQuery) {
+  const people = google.people({ version: 'v1', auth });
+  const qn = normalizeContactQuery(nameQuery);
+  if (!qn) return null;
+  let pageToken;
+  let best = null;
+  let bestScore = 0;
   try {
-    const gmail = getGmail(auth);
-    const res = await gmail.users.messages.list({
-      userId: 'me',
-      q: `to:${name} in:sent`,
-      maxResults: 5
-    });
-    const messages = res.data.messages || [];
-    if (!messages.length) return null;
-
-    const msg = await gmail.users.messages.get({
-      userId: 'me',
-      id: messages[0].id,
-      format: 'metadata',
-      metadataHeaders: ['To']
-    });
-    const toHeader = msg.data.payload.headers.find(h => h.name === 'To')?.value;
-    if (!toHeader) return null;
-
-    const match = toHeader.match(/<(.+?)>/) || toHeader.match(/[\w.-]+@[\w.-]+\.\w+/);
-    if (match) {
-      return {
-        email: match[1] || match[0],
-        name: toHeader.replace(/<.*>/, '').trim() || name,
-        source: 'sent history'
-      };
+    for (let page = 0; page < 6; page++) {
+      const res = await people.otherContacts.list({
+        pageSize: 1000,
+        readMask: 'names,emailAddresses',
+        pageToken: pageToken || undefined
+      });
+      const contacts = res.data.otherContacts || [];
+      for (const person of contacts) {
+        const names = person.names || [];
+        const display = names.map((n) => n.displayName).filter(Boolean).join(' ') || '';
+        const emails = person.emailAddresses;
+        if (!emails?.length) continue;
+        const sc = scoreNameMatch(display, qn);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = {
+            email: emails[0].value,
+            name: display || nameQuery,
+            source: 'Google other contacts'
+          };
+        }
+      }
+      pageToken = res.data.nextPageToken;
+      if (!pageToken) break;
     }
-    return null;
-  } catch(e) {
-    console.error('Layer 2 (Sent History) error:', e.message);
+  } catch (e) {
+    console.error('otherContacts error:', e.message);
     return null;
   }
+  return bestScore >= 38 ? best : null;
 }
 
-// LAYER 3: Gmail Received Mail
-async function findEmailFromAllMail(auth, name) {
-  try {
-    const gmail = getGmail(auth);
-    const res = await gmail.users.messages.list({
-      userId: 'me',
-      q: `from:${name}`,
-      maxResults: 5
-    });
-    const messages = res.data.messages || [];
-    if (!messages.length) return null;
-
-    const msg = await gmail.users.messages.get({
-      userId: 'me',
-      id: messages[0].id,
-      format: 'metadata',
-      metadataHeaders: ['From']
-    });
-    const fromHeader = msg.data.payload.headers.find(h => h.name === 'From')?.value;
-    if (!fromHeader) return null;
-
-    const match = fromHeader.match(/<(.+?)>/) || fromHeader.match(/[\w.-]+@[\w.-]+\.\w+/);
-    if (match) {
-      return {
-        email: match[1] || match[0],
-        name: fromHeader.replace(/<.*>/, '').trim() || name,
-        source: 'received mail'
-      };
+async function findEmailByMailboxHeaderScan(auth, nameQuery) {
+  const gmail = getGmail(auth);
+  const qn = normalizeContactQuery(nameQuery);
+  if (!qn) return null;
+  const listQueries = ['in:sent', 'in:inbox'];
+  let best = null;
+  let bestScore = 0;
+  for (const gq of listQueries) {
+    let listRes;
+    try {
+      listRes = await gmail.users.messages.list({ userId: 'me', q: gq, maxResults: 25 });
+    } catch (e) {
+      continue;
     }
-    return null;
-  } catch(e) {
-    console.error('Layer 3 (All Mail) error:', e.message);
-    return null;
+    const messages = listRes.data.messages || [];
+    for (const m of messages.slice(0, 25)) {
+      let full;
+      try {
+        full = await gmail.users.messages.get({
+          userId: 'me',
+          id: m.id,
+          format: 'metadata',
+          metadataHeaders: ['From', 'To', 'Cc']
+        });
+      } catch (e) {
+        continue;
+      }
+      const headers = full.data.payload.headers || [];
+      for (const h of headers) {
+        const parsed = parseEmailFromHeader(h.value);
+        if (!parsed) continue;
+        const sc = scoreNameMatch(parsed.display, qn);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = {
+            email: parsed.email,
+            name: parsed.display || parsed.email,
+            source: `Gmail (${gq.replace('in:', '')})`
+          };
+        }
+      }
+    }
   }
+  return bestScore >= 40 ? best : null;
 }
 
-// PIPELINE: Run all 3 layers in sequence
 async function resolveRecipient(auth, nameOrEmail) {
-  if (nameOrEmail.includes('@')) {
-    return { email: nameOrEmail, name: nameOrEmail, source: 'direct' };
+  const raw = String(nameOrEmail || '').trim();
+  if (!raw) return null;
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+    return { email: raw.toLowerCase(), name: raw, source: 'direct' };
   }
 
-  console.log(`\n🔍 Resolving recipient: "${nameOrEmail}"`);
+  console.log(`\n🔍 Resolving recipient: "${raw}"`);
 
-  console.log('  → Layer 1: Searching Google Contacts...');
-  const fromContacts = await findEmailByName(auth, nameOrEmail);
-  if (fromContacts) {
-    console.log(`  ✅ Found in Contacts: ${fromContacts.email}`);
-    return fromContacts;
+  console.log('  → searchContacts…');
+  let hit = await findEmailBySearchContacts(auth, raw);
+  if (hit) {
+    console.log(`  ✅ ${hit.source}: ${hit.email}`);
+    return hit;
   }
 
-  console.log('  → Layer 2: Searching Sent History...');
-  const fromSent = await findEmailFromSentHistory(auth, nameOrEmail);
-  if (fromSent) {
-    console.log(`  ✅ Found in Sent History: ${fromSent.email}`);
-    return fromSent;
+  console.log('  → connections.list (fuzzy)…');
+  hit = await findEmailFromConnectionsList(auth, raw);
+  if (hit) {
+    console.log(`  ✅ ${hit.source}: ${hit.email}`);
+    return hit;
   }
 
-  console.log('  → Layer 3: Searching Received Mail...');
-  const fromAll = await findEmailFromAllMail(auth, nameOrEmail);
-  if (fromAll) {
-    console.log(`  ✅ Found in Received Mail: ${fromAll.email}`);
-    return fromAll;
+  console.log('  → otherContacts…');
+  hit = await findEmailFromOtherContacts(auth, raw);
+  if (hit) {
+    console.log(`  ✅ ${hit.source}: ${hit.email}`);
+    return hit;
   }
 
-  console.log('  ❌ Not found in any layer.');
+  console.log('  → Gmail header scan (sent/inbox)…');
+  hit = await findEmailByMailboxHeaderScan(auth, raw);
+  if (hit) {
+    console.log(`  ✅ ${hit.source}: ${hit.email}`);
+    return hit;
+  }
+
+  console.log('  ❌ Not found.');
   return null;
 }
 
@@ -481,57 +624,142 @@ function shouldFallbackWebSearch(message, liveContext) {
 }
 
 // ─────────────────────────────────────────────
-// GROQ AI
+// GOOGLE GEMINI (Generative Language API)
+// Env: GEMINI_API_KEY — https://aistudio.google.com/apikey
+// Optional: GEMINI_MODEL (default gemini-2.0-flash), e.g. gemini-1.5-flash
 // ─────────────────────────────────────────────
 
-async function callGroq(message, systemPrompt) {
+function extractGeminiText(data) {
+  const cand = data?.candidates?.[0];
+  if (!cand) return '';
+  const parts = cand.content?.parts;
+  if (Array.isArray(parts)) {
+    return parts.map((p) => p.text || '').join('');
+  }
+  return '';
+}
+
+async function callGemini(message, systemPrompt) {
+  const key = (process.env.GEMINI_API_KEY || '').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-2.0-flash').trim();
+
+  if (!key) {
+    console.error('GEMINI_API_KEY is missing or empty in environment');
+    return 'AI service error';
+  }
+
+  const url =
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}` +
+    ':generateContent?key=' + encodeURIComponent(key);
+
+  const payload = {
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: 'user', parts: [{ text: String(message || '') }] }],
+    generationConfig: {
+      temperature: 0.7,
+      maxOutputTokens: 1024
+    }
+  };
+
   try {
-    const res = await axios.post(
-      "https://api.groq.com/openai/v1/chat/completions",
-      {
-       model: "meta-llama/llama-4-scout-17b-16e-instruct",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: message }
-        ],
-        temperature: 0.7,
-        max_tokens: 1024
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-          "Content-Type": "application/json"
+    const res = await axios.post(url, payload, {
+      headers: { 'Content-Type': 'application/json' },
+      validateStatus: () => true
+    });
+
+    if (res.status !== 200) {
+      const body =
+        typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2);
+      console.error('--- Gemini API error ---');
+      console.error('HTTP:', res.status);
+      console.error('Response:', body);
+      console.error('--- end Gemini error ---');
+      try {
+        const merged =
+          `[System instructions]\n${systemPrompt}\n\n[User]\n${String(message || '')}`;
+        const res2 = await axios.post(
+          url,
+          {
+            contents: [{ role: 'user', parts: [{ text: merged }] }],
+            generationConfig: {
+              temperature: 0.7,
+              maxOutputTokens: 1024
+            }
+          },
+          { headers: { 'Content-Type': 'application/json' }, validateStatus: () => true }
+        );
+        if (res2.status === 200) {
+          const t2 = extractGeminiText(res2.data);
+          if (t2) {
+            console.log('[Gemini] OK (merged prompt after HTTP ' + res.status + ') — length:', t2.length);
+            return t2;
+          }
         }
+      } catch (mergeErr) {
+        console.error('Gemini merged fallback failed:', mergeErr.message);
       }
-    );
-    const text = res.data.choices?.[0]?.message?.content || "";
-    console.log('[Groq] OK — response length:', text.length);
+      return 'AI service error';
+    }
+
+    const promptBlock = res.data?.promptFeedback?.blockReason;
+    if (promptBlock) {
+      console.warn('[Gemini] Prompt blocked:', promptBlock);
+      return 'I cannot respond to that request, sir.';
+    }
+    const finish = res.data?.candidates?.[0]?.finishReason;
+    if (finish === 'SAFETY') {
+      console.warn('[Gemini] Candidate finish: SAFETY');
+      return 'I cannot respond to that request, sir.';
+    }
+
+    let text = extractGeminiText(res.data);
+    if (!text) {
+      console.warn('[Gemini] Empty candidates:', JSON.stringify(res.data).slice(0, 500));
+      return 'AI service error';
+    }
+    console.log('[Gemini] OK — response length:', text.length);
     return text;
   } catch (e) {
-    const status = e.response?.status;
     const body = e.response?.data;
-    console.error('--- Groq API error ---');
-    console.error('HTTP:', status, e.response?.statusText || '');
+    console.error('--- Gemini request error ---');
+    console.error('Message:', e.message);
     console.error(
       'Response:',
       body !== undefined && body !== null
         ? (typeof body === 'string' ? body : JSON.stringify(body, null, 2))
         : '(no response body)'
     );
-    console.error('Message:', e.message);
-    if (e.code) console.error('Code:', e.code);
-    if (!(process.env.GROQ_API_KEY || '').trim()) {
-      console.error('Hint: GROQ_API_KEY is missing or empty in environment');
+    console.error('--- end Gemini error ---');
+
+    try {
+      const merged = `[System instructions]\n${systemPrompt}\n\n[User]\n${message}`;
+      const res2 = await axios.post(
+        url,
+        {
+          contents: [{ role: 'user', parts: [{ text: merged }] }],
+          generationConfig: {
+            temperature: 0.7,
+            maxOutputTokens: 1024
+          }
+        },
+        { headers: { 'Content-Type': 'application/json' } }
+      );
+      const t2 = extractGeminiText(res2.data);
+      if (t2) {
+        console.log('[Gemini] OK (fallback merged prompt) — length:', t2.length);
+        return t2;
+      }
+    } catch (e2) {
+      console.error('Gemini fallback failed:', e2.message);
     }
-    console.error('--- end Groq error ---');
-    return "AI service error";
+    return 'AI service error';
   }
 }
 
-function buildJarvisSystemPrompt(tamilInstruction, liveContext) {
+function buildJarvisSystemPrompt(replyLangDirective, liveContext) {
   return `You are J.A.R.V.I.S., Tony Stark's AI assistant. Be concise, intelligent, and slightly formal.
 
-${tamilInstruction}
+${replyLangDirective}
 
 DATA RULES:
 - Gmail and Calendar lines in the context are from the user's Google account — never invent messages or events; quote only what appears there.
@@ -539,10 +767,10 @@ DATA RULES:
 - If GOOGLE WEB SEARCH RESULTS appear, they are live web snippets from Google Search — answer using them, attribute as web/search results, and do not invent facts beyond those snippets. If snippets are insufficient, say so.
 - If the context contains "GOOGLE WEB SEARCH: Request failed" or "API key not valid" or similar, web search did NOT run — say clearly that live search failed (configuration or API key), and do NOT present generic news as if it came from search results.
 
-When the user asks to SEND an email, return ONLY this JSON (no other text):
-{"action":"send_email","to":"NAME OR EMAIL (use name if no email given)","subject":"SUBJECT","body":"BODY","confirmation":"MESSAGE SENT CONFIRMATION"}
+When the user asks to SEND an email (in English, Tamil, or mixed), return ONLY this JSON (no other text):
+{"action":"send_email","to":"RECIPIENT NAME OR EMAIL — use the person's display name or nickname if no @ address (e.g. Vlog Master); the server will resolve it from Google Contacts and Gmail history","subject":"SUBJECT","body":"BODY","confirmation":"SHORT CONFIRMATION IN THE USER'S LANGUAGE"}
 
-IMPORTANT: If the user says a person's name instead of an email address, put the name in "to" — the system will look up their email from Google Contacts, sent history, and received mail automatically.
+IMPORTANT: If the user gives a person's name or channel name instead of an email, put that exact phrase in "to" — the system resolves it from Google Contacts, other contacts, and sent/received mail headers.
 
 When the user asks to CREATE a calendar event, return ONLY this JSON (no other text):
 {"action":"create_event","title":"TITLE","start":"ISO_DATE","end":"ISO_DATE","description":"DESC"}
@@ -604,7 +832,6 @@ app.post('/api/jarvis/chat', async (req, res) => {
   try {
     const { message, context } = req.body;
     const preview = String(message || '').slice(0, 120).replace(/\s+/g, ' ');
-    console.log('[jarvis/chat]', new Date().toISOString(), '| chars:', (message || '').length, '| lang:', currentLanguage, '| preview:', preview);
 
     // ── Detect language switch ──
     const langSwitch = detectLanguageSwitch(message);
@@ -617,11 +844,23 @@ app.post('/api/jarvis/chat', async (req, res) => {
       return res.json({ reply: confirmMsg, language: langSwitch });
     }
 
-    // ── Detect intent ──
-    const isCalendarRead = /calendar|schedule|meeting|event|today|week|upcoming/i.test(message);
-    const isEmailRead    = /email|inbox|mail|unread|urgent/i.test(message);
-    const isSendEmail    = /send.*email|send.*mail|compose.*email/i.test(message);
-    const isCreateEvent  = /create.*event|schedule.*meeting|add.*calendar/i.test(message);
+    const replyLang = detectMessageLanguage(message);
+    currentLanguage = replyLang;
+    console.log('[jarvis/chat]', new Date().toISOString(), '| chars:', (message || '').length, '| replyLang:', replyLang, '| preview:', preview);
+
+    // ── Detect intent (English + Tamil cues) ──
+    const isCalendarRead =
+      /calendar|schedule|meeting|event|today|week|upcoming/i.test(message) ||
+      /நாட்காட்டி|கூட்டம்|நிகழ்வு|அட்டவணை|இன்று|வாரம்/i.test(message);
+    const isEmailRead =
+      /email|inbox|mail|unread|urgent/i.test(message) ||
+      /மின்னஞ்சல்|இன்பாக்ஸ்|அஞ்சல்|படிக்க|பட்டியல்/i.test(message);
+    const isSendEmail =
+      /send\s+(?:an?\s+)?(?:e-?mail|mail)|compose.*e-?mail|write.*e-?mail|mail\s+to\b/i.test(message) ||
+      /மின்னஞ்சல்.*அனுப்ப|அனுப்பு.*மின்னஞ்சல்|கடிதம்.*அனுப்ப|மெயில்.*அனுப்ப|இமெயில்/i.test(message);
+    const isCreateEvent =
+      /create.*event|schedule.*meeting|add.*calendar/i.test(message) ||
+      /நிகழ்வு.*உருவாக்க|கூட்டம்.*சேர்|நாட்காட்டியில்.*சேர்/i.test(message);
 
     const clockLine = buildClockContextLine();
     let liveContext = clockLine + (context || '');
@@ -697,16 +936,13 @@ app.post('/api/jarvis/chat', async (req, res) => {
     }
 
     // ── System prompt ──
-    const tamilInstruction = currentLanguage === 'ta'
-      ? 'IMPORTANT: You are currently in Tamil mode. Respond ONLY in Tamil language. Use Tamil script.'
-      : 'Respond in English.';
+    const replyLangDirective = buildReplyLanguageDirective(replyLang);
+    let systemPrompt = buildJarvisSystemPrompt(replyLangDirective, liveContext);
 
-    let systemPrompt = buildJarvisSystemPrompt(tamilInstruction, liveContext);
-
-    console.log('[jarvis/chat] invoking Groq…');
-    let aiReply = await callGroq(message, systemPrompt);
+    console.log('[jarvis/chat] invoking Gemini…');
+    let aiReply = await callGemini(message, systemPrompt);
     console.log(
-      '[jarvis/chat] Groq finished — reply length:',
+      '[jarvis/chat] Gemini finished — reply length:',
       (aiReply || '').length,
       aiReply === 'AI service error' ? '⚠ AI_SERVICE_ERROR' : ''
     );
@@ -720,10 +956,10 @@ app.post('/api/jarvis/chat', async (req, res) => {
       const web = await googleCustomSearch(message);
       if (web) {
         liveContext += web;
-        systemPrompt = buildJarvisSystemPrompt(tamilInstruction, liveContext);
-        console.log('[jarvis/chat] fallback web search — invoking Groq again…');
-        aiReply = await callGroq(message, systemPrompt);
-        console.log('[jarvis/chat] Groq (2nd) finished — reply length:', (aiReply || '').length);
+        systemPrompt = buildJarvisSystemPrompt(replyLangDirective, liveContext);
+        console.log('[jarvis/chat] fallback web search — invoking Gemini again…');
+        aiReply = await callGemini(message, systemPrompt);
+        console.log('[jarvis/chat] Gemini (2nd) finished — reply length:', (aiReply || '').length);
       }
     }
 
@@ -741,9 +977,10 @@ app.post('/api/jarvis/chat', async (req, res) => {
 
         if (!resolved) {
           return res.json({
-            reply: currentLanguage === 'ta'
-              ? `"${parsed.to}" என்பவரின் மின்னஞ்சல் முகவரி கிடைக்கவில்லை. நேரடியாக மின்னஞ்சல் முகவரி தரவும்.`
-              : `I searched your contacts, sent history, and received mail — but couldn't find an email address for "${parsed.to}", sir. Please provide their email address directly.`
+            reply: replyLang === 'ta'
+              ? `"${parsed.to}" என்பவரின் மின்னஞ்சல் முகவரி கிடைக்கவில்லை. Gmail-இல் காட்டப்படும் பெயரைச் சொல்லவும், அல்லது முழு மின்னஞ்சல் முகவரியைத் தரவும்.`
+              : `I searched Google Contacts, people you have emailed, and mail headers, but could not match "${parsed.to}" to an email address. Try the exact display name as it appears in Gmail, or paste the full email address.`,
+            language: replyLang
           });
         }
 
@@ -754,8 +991,12 @@ app.post('/api/jarvis/chat', async (req, res) => {
         await gmail.users.messages.send({ userId: 'me', requestBody: { raw } });
 
         return res.json({
-          reply: parsed.confirmation || `Transmission complete, sir. Message delivered to ${resolved.name} (${resolved.email}). Found via ${resolved.source}.`,
-          language: currentLanguage
+          reply:
+            parsed.confirmation ||
+            (replyLang === 'ta'
+              ? `செய்தி ${resolved.name} (${resolved.email}) — ${resolved.source} வழியாக அனுப்பப்பட்டது.`
+              : `Transmission complete, sir. Message delivered to ${resolved.name} <${resolved.email}> (matched via ${resolved.source}).`),
+          language: replyLang
         });
       }
 
@@ -772,16 +1013,16 @@ app.post('/api/jarvis/chat', async (req, res) => {
           }
         });
         return res.json({
-          reply: currentLanguage === 'ta'
+          reply: replyLang === 'ta'
             ? `"${parsed.title}" நிகழ்வு வெற்றிகரமாக உருவாக்கப்பட்டது.`
             : `Event "${parsed.title}" created successfully, sir.`,
-          language: currentLanguage
+          language: replyLang
         });
       }
 
     } catch(e) { /* not JSON — normal text reply */ }
 
-    res.json({ reply: aiReply, language: currentLanguage });
+    res.json({ reply: aiReply, language: replyLang });
 
   } catch (err) {
     console.error('[jarvis/chat] FATAL:', err.message);
@@ -950,7 +1191,7 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log('\n🟢 JARVIS ONLINE');
   console.log(`🌐 Running on http://localhost:${PORT}`);
-  console.log('🤖 Groq AI Ready');
+  console.log('🤖 Gemini AI Ready');
   console.log('📧 Gmail Ready');
   console.log('📅 Calendar Ready');
   console.log('🔐 OAuth Ready');

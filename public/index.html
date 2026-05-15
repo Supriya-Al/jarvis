@@ -617,7 +617,7 @@ header{
       <button type="button" class="vo-btn mic" id="vo-mic-btn">● START LISTENING</button>
       <button type="button" class="vo-btn stop-spk" id="vo-stop-btn">◼ STOP SPEAKING</button>
     </div>
-    <div class="vo-hint">SAY: "READ MY EMAILS" · "WHAT'S ON MY CALENDAR" · "SEND EMAIL TO [NAME]"</div>
+    <div class="vo-hint">SAY: "READ MY EMAILS" · "SEND EMAIL TO [NAME]" — FOR ADDRESSES, TRY: "USERNAME AT GMAIL DOT COM" (CLEARER FOR SPEECH ENGINES)</div>
   </div>
 </div>
 
@@ -757,7 +757,7 @@ header{
           <div class="mcard live">
             <div class="mc-top"><span class="mc-ico">🧠</span><span class="mc-badge mcb-on">ONLINE</span></div>
             <div class="mc-name">AI CORE</div>
-            <div class="mc-desc">LLaMA 3.3 70B via Groq powering natural language understanding, voice commands, and intelligent responses.</div>
+            <div class="mc-desc">Google Gemini powering natural language understanding, voice commands, and intelligent responses.</div>
           </div>
           <div class="mcard live" id="mod-gmail">
             <div class="mc-top"><span class="mc-ico">✉</span><span class="mc-badge mcb-on" id="mod-gmail-badge">CONNECTING</span></div>
@@ -929,6 +929,8 @@ let voiceResultDone = false;
 /** Mobile continuous SR: accumulate finals until pause, then stop() */
 let mobileSpeechBuffer = '';
 let mobileSpeechTimer = null;
+/** Next Web Speech `lang` — follows last utterance script (Tamil vs English) */
+let voiceRecognitionLang = 'en-IN';
 
 const synth = window.speechSynthesis;
 
@@ -1163,7 +1165,7 @@ function startListening() {
   mobileSpeechTimer = null;
 
   recognition = new SR_CLASS();
-  recognition.lang = 'en-US';
+  recognition.lang = voiceRecognitionLang;
   if (IS_MOBILE) {
     recognition.continuous = true;
     recognition.interimResults = true;
@@ -1216,9 +1218,7 @@ function startListening() {
     try { recognition.stop(); } catch (err) {}
 
     isListening = false;
-    addVoiceLine('user', transcript);
-    document.getElementById('cinput').value = transcript;
-    await processVoiceQuery(transcript);
+    await commitVoiceUserText(transcript);
   };
 
   recognition.onnomatch = () => {
@@ -1260,9 +1260,7 @@ function startListening() {
       mobileSpeechBuffer = '';
       if (t) {
         voiceResultDone = true;
-        addVoiceLine('user', t);
-        document.getElementById('cinput').value = t;
-        await processVoiceQuery(t);
+        await commitVoiceUserText(t);
       }
     }
     if (!isSpeaking) setOrbState('idle');
@@ -1293,10 +1291,116 @@ function stopListening(opts = {}) {
   // User tapped STOP: commit buffered finals before debounce fires (not on overlay close).
   if (flush && IS_MOBILE && buf && !voiceResultDone) {
     voiceResultDone = true;
-    addVoiceLine('user', buf);
-    document.getElementById('cinput').value = buf;
-    processVoiceQuery(buf);
+    void commitVoiceUserText(buf).catch(() => {});
   }
+}
+
+/**
+ * Web Speech API often mangles addresses: "masterv716 at Gmail dot com",
+ * "master v 716 at gmail.com". Fix spoken-email patterns before sending to the model.
+ * (For best accuracy on arbitrary dictation, use a cloud STT API — see reply to user.)
+ */
+function normalizeVoiceTranscript(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let s = raw.trim().replace(/\s+/g, ' ');
+
+  let prev;
+  do {
+    prev = s;
+    s = s.replace(/\b([\w-]+)\s+dot\s+([\w-]+)\b/gi, '$1.$2');
+  } while (s !== prev);
+
+  const emailKeywordEn = /\b(send|email|e-mail|e\s*mail|mail|mails|message|messages|compose|write|wrote|transmit|recipient|address|contact|reply|forward|inbox|gmail|yahoo|hotmail|outlook|icloud|proton)\b/i;
+  const emailKeywordTa = /மின்னஞ்சல்|கடிதம்|அனுப்பு|அனுப்ப|மெயில்|இமெயில்|மின்னஞ்சலுக்கு/i;
+  const commonMailHost = /^(gmail|googlemail|yahoo|ymail|hotmail|outlook|icloud|protonmail|proton|live|msn|aol|zoho|gmx|me|mac)\./i;
+  const stopLocal = new Set([
+    'send', 'email', 'emails', 'mail', 'mails', 'to', 'a', 'an', 'the', 'me', 'please', 'can', 'you', 'i', 'id',
+    'want', 'need', 'needs', 'message', 'messages', 'write', 'writes', 'wrote', 'composed', 'compose', 'composition',
+    'transmission', 'sir', 'hey', 'hello', 'okay', 'ok', 'yes', 'no', 'uh', 'uhm', 'um', 'my', 'could', 'would',
+    'should', 'kindly', 'just', 'also', 'and', 'or', 'but', 'for', 'with', 'from', 'into', 'about', 'tell', 'ask',
+    'give', 'show', 'get', 'put', 'set', 'make', 'let', 'that', 'this', 'there', 'here', 'what', 'when', 'where',
+    'how', 'why', 'who', 'which', 'some', 'any', 'all', 'each', 'every', 'both', 'few', 'more', 'most', 'other',
+    'such', 'than', 'too', 'very', 'just', 'own', 'same', 'so', 'then', 'them', 'these', 'they', 'those', 'through',
+    'during', 'before', 'after', 'above', 'below', 'between', 'under', 'again', 'further', 'once'
+  ]);
+
+  while (true) {
+    const atDomainMatches = [...s.matchAll(/\s+at\s+([\w.-]+\.[a-z]{2,})\b/gi)];
+    if (!atDomainMatches.length) break;
+
+    let applied = false;
+    for (let mi = atDomainMatches.length - 1; mi >= 0; mi--) {
+      const m = atDomainMatches[mi];
+      const idx = m.index;
+      const domain = m[1];
+      const before = s.slice(0, idx).trimEnd();
+      const words = before.split(/\s+/);
+      const localBits = [];
+      for (let i = words.length - 1; i >= 0 && localBits.length < 20; i--) {
+        const rawW = words[i];
+        const alnum = rawW.replace(/[^a-z0-9]/gi, '');
+        if (!alnum) continue;
+        const lw = alnum.toLowerCase();
+        if (stopLocal.has(lw) && localBits.length > 0) break;
+        if (stopLocal.has(lw) && localBits.length === 0) continue;
+        localBits.unshift(rawW);
+      }
+      if (localBits.length === 0) continue;
+
+      const ctx = before.slice(Math.max(0, before.length - 220));
+      const hasEmailKeyword = emailKeywordEn.test(ctx) || emailKeywordTa.test(ctx);
+      const collapsed = localBits.map((x) => x.replace(/[^a-z0-9]/gi, '')).join('').toLowerCase();
+      const hostOk = commonMailHost.test(domain);
+      const hasDigit = /\d/.test(collapsed);
+      const singleToken = localBits.length === 1 && /^[a-z0-9._+-]{2,40}$/i.test(collapsed);
+
+      const allow =
+        hasEmailKeyword
+        || (hostOk && hasDigit)
+        || (hostOk && singleToken && collapsed.length >= 8)
+        || (hostOk && localBits.length <= 4 && collapsed.length <= 32 && hasDigit);
+
+      if (!allow) continue;
+
+      const localPhrase = localBits.join(' ');
+      const email = `${collapsed}@${domain.toLowerCase()}`;
+      const esc = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const next = s.replace(new RegExp(`${esc(localPhrase)}\\s+at\\s+${esc(domain)}`, 'i'), email);
+      if (next !== s) {
+        s = next;
+        applied = true;
+        break;
+      }
+    }
+    if (!applied) break;
+  }
+
+  return s.trim();
+}
+
+/** Match server-side detectMessageLanguage for SR hint */
+function detectLangFromText(s) {
+  const str = String(s || '');
+  let tamil = 0;
+  let latin = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.codePointAt(i);
+    if (c > 0xffff) i++;
+    if (c >= 0x0b80 && c <= 0x0bff) tamil++;
+    else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) latin++;
+  }
+  if (tamil >= 2 && tamil >= latin * 0.2) return 'ta';
+  if (tamil >= 1 && latin === 0) return 'ta';
+  return 'en';
+}
+
+async function commitVoiceUserText(raw) {
+  const text = normalizeVoiceTranscript(raw);
+  voiceRecognitionLang = detectLangFromText(text) === 'ta' ? 'ta-IN' : 'en-IN';
+  addVoiceLine('user', text);
+  const inp = document.getElementById('cinput');
+  if (inp) inp.value = text;
+  await processVoiceQuery(text);
 }
 
 // ── VOICE TRANSCRIPT ──
@@ -1304,7 +1408,8 @@ function addVoiceLine(who, text) {
   const wrap = document.getElementById('vo-transcript');
   const d = document.createElement('div');
   d.className = 'vo-line ' + who;
-  const truncated = text.length > 160 ? text.slice(0, 160) + '...' : text;
+  const maxLen = who === 'jarvis' ? 2400 : 520;
+  const truncated = text.length > maxLen ? text.slice(0, maxLen) + '…' : text;
   d.innerHTML = `<div class="vlbl">${who === 'user' ? 'STARK' : 'J.A.R.V.I.S.'}</div>${truncated}`;
   wrap.appendChild(d);
   wrap.scrollTop = wrap.scrollHeight;
@@ -1313,6 +1418,7 @@ function addVoiceLine(who, text) {
 
 // ── PROCESS VOICE QUERY ──
 async function processVoiceQuery(text) {
+  text = normalizeVoiceTranscript(String(text || '').trim());
   setOrbState('thinking');
   addMsg('user', text);
   const el = addMsg('jarvis', '', true);
@@ -1321,6 +1427,7 @@ async function processVoiceQuery(text) {
   context = await fetchFreshContext(text, context);
 
   let reply = '';
+  let replyLang = 'en';
   try {
     const r = await fetch('/api/jarvis/chat', {
       method: 'POST',
@@ -1330,6 +1437,7 @@ async function processVoiceQuery(text) {
     if (!r.ok) throw new Error('backend ' + r.status);
     const d = await r.json();
     reply = d.reply || 'Systems momentarily offline, sir.';
+    replyLang = d.language === 'ta' ? 'ta' : 'en';
   } catch(e) {
     reply = 'I appear to be experiencing some interference, sir. Please ensure the server is running.';
   }
@@ -1355,7 +1463,7 @@ async function processVoiceQuery(text) {
         el.querySelector('.msg-bub').textContent = '⚠️ ' + reply;
       }
       addVoiceLine('jarvis', reply);
-      speakReply(reply);
+      speakReply(reply, replyLang);
       document.getElementById('chat-msgs').scrollTop = 99999;
       return;
     }
@@ -1369,12 +1477,12 @@ async function processVoiceQuery(text) {
     showEmailCards(el, cachedEmails);
   }
 
-  speakReply(reply);
+  speakReply(reply, replyLang);
   document.getElementById('chat-msgs').scrollTop = 99999;
 }
 
 // ── TTS — ElevenLabs/Edge TTS with browser fallback ──
-async function speakReply(text) {
+async function speakReply(text, langOpt) {
   synth.cancel();
   if (currentAudio) { currentAudio.pause(); currentAudio = null; }
 
@@ -1382,6 +1490,7 @@ async function speakReply(text) {
   if (!clean) { setOrbState('idle'); return; }
 
   const limited = clean.length > 300 ? clean.slice(0, 300) + '...' : clean;
+  const lang = langOpt === 'ta' ? 'ta' : 'en';
 
   setOrbState('speaking');
   isSpeaking = true;
@@ -1390,7 +1499,7 @@ async function speakReply(text) {
     const res = await fetch('/api/tts/speak', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: limited })
+      body: JSON.stringify({ text: limited, lang })
     });
     if (!res.ok) throw new Error('TTS API failed');
 
@@ -1408,31 +1517,39 @@ async function speakReply(text) {
     };
     currentAudio.onerror = () => {
       isSpeaking = false; setOrbState('idle');
-      fallbackSpeak(clean);
+      fallbackSpeak(clean, lang);
     };
     await currentAudio.play();
   } catch(e) {
     console.warn('TTS fetch failed, using browser fallback:', e.message);
-    fallbackSpeak(clean);
+    fallbackSpeak(clean, lang);
   }
 }
 
-function fallbackSpeak(text) {
+function fallbackSpeak(text, lang) {
   if (!synth) { isSpeaking = false; setOrbState('idle'); return; }
   const utt = new SpeechSynthesisUtterance(text);
   utt.rate = 0.90;
   utt.pitch = 0.78;
   utt.volume = 1.0;
+  utt.lang = lang === 'ta' ? 'ta-IN' : 'en-US';
   utt.onstart = () => { isSpeaking = true; setOrbState('speaking'); };
   utt.onend = () => { isSpeaking = false; setOrbState('idle'); };
   utt.onerror = () => { isSpeaking = false; setOrbState('idle'); };
 
   const voices = synth.getVoices();
-  const voice = voices.find(v => v.name === 'Daniel') ||
-    voices.find(v => v.name.toLowerCase().includes('daniel')) ||
-    voices.find(v => v.lang === 'en-GB') ||
-    voices.find(v => v.lang.startsWith('en-')) ||
-    voices[0];
+  let voice = null;
+  if (lang === 'ta') {
+    voice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('ta')) ||
+      voices.find((v) => /tamil/i.test(v.name || ''));
+  }
+  if (!voice) {
+    voice = voices.find((v) => v.name === 'Daniel') ||
+      voices.find((v) => (v.name || '').toLowerCase().includes('daniel')) ||
+      voices.find((v) => v.lang === 'en-GB') ||
+      voices.find((v) => v.lang && v.lang.startsWith('en-')) ||
+      voices[0];
+  }
   if (voice) utt.voice = voice;
 
   synth.speak(utt);
@@ -1468,7 +1585,7 @@ function buildContext(text) {
 }
 
 async function fetchFreshContext(text, ctx) {
-  if (/email|inbox|mail|message|unread|urgent/i.test(text)) {
+  if (/email|inbox|mail|message|unread|urgent|மின்னஞ்சல்|இன்பாக்ஸ்|அஞ்சல்/i.test(text)) {
     try {
       const r = await fetch('/api/gmail/inbox');
       if (r.ok) {
@@ -1480,7 +1597,7 @@ async function fetchFreshContext(text, ctx) {
       }
     } catch(e) {}
   }
-  if (/calendar|schedule|meeting|event|today|week/i.test(text)) {
+  if (/calendar|schedule|meeting|event|today|week|நாட்காட்டி|கூட்டம்|நிகழ்வு|அட்டவணை/i.test(text)) {
     try {
       const r = await fetch('/api/calendar/upcoming');
       if (r.ok) {
