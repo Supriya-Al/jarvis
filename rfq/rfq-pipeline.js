@@ -8,6 +8,7 @@ const {
   searchConfigHelp,
   getLastSearchProvider
 } = require('../lib/rfq-search');
+const { fetchPageHtml, isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
 
 const PLATFORMS = [
   { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
@@ -90,24 +91,16 @@ function extractEmailsFromHtml(html) {
   return [...found];
 }
 
-async function fetchPageEmails(url) {
-  try {
-    const res = await axios.get(url, {
-      timeout: 6500,
-      maxRedirects: 4,
-      maxContentLength: 600000,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml'
-      },
-      validateStatus: (s) => s >= 200 && s < 400
-    });
-    const html = typeof res.data === 'string' ? res.data : '';
-    return extractEmailsFromHtml(html);
-  } catch {
-    return [];
+function extractPhonesFromHtml(html) {
+  const found = new Set();
+  const re =
+    /(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,4}(?:[-.\s]?\d{2,4})?/g;
+  let m;
+  while ((m = re.exec(String(html || ''))) !== null) {
+    const digits = m[0].replace(/\D/g, '');
+    if (digits.length >= 10 && digits.length <= 14) found.add(m[0].trim());
   }
+  return [...found].slice(0, 5);
 }
 
 function repairJsonText(s) {
@@ -225,17 +218,24 @@ Parse typos (e.g. aquanity -> quantity context, bidget -> budget).`;
 
 async function searchSuppliers(intent) {
   const items = await discoverSuppliersForIntent(intent);
-  return items.map((it, idx) => {
+  const suppliers = [];
+  for (const it of items) {
+    if (!it.link || isPlatformDirectoryUrl(it.link)) continue;
     const plat = detectPlatformFromLink(it.link);
-    return {
-      id: `${plat.id}-${idx}-${Date.now()}`,
+    const name = (it.title || it.link).slice(0, 200);
+    suppliers.push({
+      id: `${plat.id}-${suppliers.length}-${Date.now()}`,
       platform: plat.id,
       platformName: plat.name,
-      name: (it.title || it.link).slice(0, 200),
+      name,
+      company: name,
       url: it.link,
       snippet: it.snippet || '',
+      location: null,
       email: null,
       emailsFound: [],
+      phone: null,
+      phonesFound: [],
       moq: null,
       priceHint: null,
       rating: null,
@@ -243,17 +243,35 @@ async function searchSuppliers(intent) {
       trustScore: null,
       filtered: false,
       filterReason: null
-    };
-  });
+    });
+  }
+  return suppliers;
 }
 
-async function enrichSuppliersWithEmails(suppliers, limit = 8) {
+async function enrichSupplierDetails(suppliers, limit = 12) {
   const targets = suppliers.slice(0, limit);
   await Promise.all(
     targets.map(async (s) => {
-      const emails = await fetchPageEmails(s.url);
+      const html = await fetchPageHtml(s.url);
+      if (!html) return;
+      const emails = extractEmailsFromHtml(html);
       s.emailsFound = emails;
       s.email = emails[0] || null;
+      const phones = extractPhonesFromHtml(html);
+      s.phonesFound = phones;
+      s.phone = phones[0] || null;
+      const titleM = html.match(/<title[^>]*>([^<]{3,220})/i);
+      if (titleM) {
+        const pageTitle = titleM[1].replace(/\s+/g, ' ').trim();
+        const short = pageTitle.split(/[|\-–—]/)[0].trim().slice(0, 120);
+        if (short.length > 3) {
+          if (/suppliers?|search|directory|wholesale/i.test(s.name)) s.name = short;
+          s.company = short;
+        }
+      }
+      if (!s.company) s.company = s.name;
+      const locM = html.match(/(?:location|address|city)[":\s]+([^"<]{4,80})/i);
+      if (locM) s.location = locM[1].replace(/\s+/g, ' ').trim().slice(0, 80);
     })
   );
   return suppliers;
@@ -453,8 +471,29 @@ function isRfqIntent(text) {
   );
 }
 
+function formatSupplierDetailBlock(s, rank, opts = {}) {
+  const lines = [];
+  const top5 = opts.top5Ids && opts.top5Ids.has(s.id);
+  lines.push(`${rank}. ${s.name || 'Supplier'}${top5 ? ' ★ TOP-5' : ''} · Trust ${s.trustScore ?? '—'}`);
+  lines.push(`   Company: ${s.company || s.name || '—'}`);
+  lines.push(`   Platform: ${s.platformName || '—'}`);
+  if (s.location) lines.push(`   Location: ${s.location}`);
+  lines.push(`   Link: ${s.url || '—'}`);
+  const em =
+    s.email || (s.emailsFound && s.emailsFound.length ? s.emailsFound.join(', ') : '—');
+  lines.push(`   Email: ${em}`);
+  if (s.phone) lines.push(`   Phone: ${s.phone}`);
+  if (s.moq) lines.push(`   MOQ: ${s.moq}`);
+  if (s.priceHint) lines.push(`   Price: ${s.priceHint}`);
+  if (s.rating) lines.push(`   Rating: ${s.rating}`);
+  if (s.responseRate) lines.push(`   Response rate: ${s.responseRate}`);
+  if (s.snippet) lines.push(`   About: ${String(s.snippet).slice(0, 200)}`);
+  return lines.join('\n');
+}
+
 function formatRfqSummary(campaign, sendResult) {
   const i = campaign.intent || {};
+  const top5Ids = new Set((campaign.top5 || []).map((s) => s.id));
   const lines = [];
   lines.push('Supplier sourcing complete, sir. Full pipeline ran from your single request — no further prompts needed.');
   lines.push('');
@@ -469,32 +508,33 @@ function formatRfqSummary(campaign, sendResult) {
     ? ` (via ${campaign.searchProvider.replace(/-/g, ' ')})`
     : '';
   lines.push(
-    `Platforms searched: IndiaMART, Alibaba, Made-in-China${provider} · Found ${campaign.counts?.discovered || 0} listings · ${campaign.counts?.withEmail || 0} with email`
+    `Platforms: IndiaMART, Alibaba, Made-in-China${provider} · ${campaign.counts?.discovered || 0} suppliers · ${campaign.counts?.withEmail || 0} with email`
   );
-  lines.push(`Top 10 filtered → Top 5 ranked for RFQ.`);
+  lines.push('Ranked top 10 → selected top 5 for RFQ.');
 
   if (sendResult) {
-    lines.push('');
     lines.push(`RFQ emails sent: ${sendResult.sent} · Failed: ${sendResult.failed}`);
   } else if (!smtpReady()) {
-    lines.push('');
-    lines.push('RFQ send skipped — set RFQ_SMTP_PASS (Gmail App Password) in .env and redeploy.');
+    lines.push('RFQ send skipped — set RFQ_SMTP_PASS on Render to email suppliers.');
+  } else if (campaign.warnings?.some((w) => /no emails/i.test(w))) {
+    lines.push('RFQ not emailed — no supplier emails found on listing pages.');
   }
 
-  lines.push('');
-  lines.push('Top 5 suppliers:');
-  (campaign.top5 || []).forEach((s, n) => {
-    const em = s.email ? s.email : '(no email on page)';
-    lines.push(`${n + 1}. [${s.trustScore || '—'}] ${s.name.slice(0, 70)}`);
-    lines.push(`   ${s.platformName} · ${em}`);
-  });
+  const top10 = campaign.top10 || [];
+  if (top10.length) {
+    lines.push('');
+    lines.push('── Top 10 suppliers (full details) ──');
+    top10.forEach((s, n) => {
+      lines.push(formatSupplierDetailBlock(s, n + 1, { top5Ids }));
+      lines.push('');
+    });
+  }
 
   if ((campaign.warnings || []).length) {
-    lines.push('');
     lines.push('Notes: ' + campaign.warnings.join(' '));
   }
 
-  return lines.join('\n');
+  return lines.join('\n').trim();
 }
 
 async function runRfqPipeline(userMessage, callGeminiJson) {
@@ -514,7 +554,7 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     console.log('[RFQ] search provider:', searchProvider, '| suppliers:', suppliers.length);
   }
 
-  suppliers = await enrichSuppliersWithEmails(suppliers, 8);
+  suppliers = await enrichSupplierDetails(suppliers, 12);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
 
   const top10 = selectTopN(suppliers, 10, true);
