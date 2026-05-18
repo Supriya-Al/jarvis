@@ -61,7 +61,7 @@ function registerRfqRoutes(app, { callGemini }) {
       searchNote:
         'RFQ search: SerpAPI Google (SERPAPI_KEY) → Gemini → DuckDuckGo. Google CSE optional.',
       whatsappNote:
-        'Render default: verified WhatsApp links only. RFQ_WHATSAPP_TRY_PHONE=1 allows call numbers (verify manually). Twilio optional for auto-send.'
+        'Demo: wa.me from listing phones (RFQ_WHATSAPP_TRY_PHONE=1 default). Twilio optional for auto-send.'
     });
   });
 

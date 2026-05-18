@@ -2024,12 +2024,9 @@ function appendRfqToVoice(rfq, summary) {
   if (wa && wa.manual && wa.wameLinks && wa.wameLinks.length) {
     const wPanel = document.createElement('div');
     wPanel.className = 'rfq-wame-panel';
-    const tryN = wa.wameLinks.filter((l) => l.unverified).length;
     wPanel.innerHTML =
-      '<strong>WhatsApp (free)</strong>' +
-      (tryN
-        ? '<div style="opacity:0.85;margin-top:4px">Check IndiaMART listing &amp; Truecaller before Send for try-links.</div>'
-        : '<div style="opacity:0.85;margin-top:4px">Verified WhatsApp on listing — confirm company, then tap Send.</div>') +
+      '<strong>WhatsApp (demo)</strong>' +
+      '<div style="opacity:0.85;margin-top:4px">Open each link, then tap Send in WhatsApp.</div>' +
       '<ul>' +
       wa.wameLinks.map((l, i) => rfqWameListItemHtml(l, i)).join('') +
       '</ul>';
@@ -2366,14 +2363,8 @@ function escRfq(s) {
     .replace(/"/g, '&quot;');
 }
 
-function hasWhatsAppForRfqUi(s, rfq) {
-  if (s.whatsappVerified && s.whatsapp) return true;
-  if (s.whatsappTryOnly && s.whatsapp) {
-    const mode = rfq && rfq.whatsappSafetyMode;
-    if (mode === 'verified-only') return false;
-    return true;
-  }
-  return false;
+function hasWhatsAppForRfqUi(s) {
+  return !!(s.whatsapp && (s.whatsappVerified || s.whatsappTryOnly));
 }
 
 function rfqWameListItemHtml(l, i) {
@@ -2437,32 +2428,25 @@ function rfqCardHtml(s, rank, isTop5, rfq) {
     row('Profile', url) +
     row('Email', escRfq(em && em.includes('@') ? em : '—') + (s.emailSource && em && em.includes('@') ? ' <span style="opacity:0.6">(' + escRfq(s.emailSource) + ')</span>' : '')) +
     (s.phone && /^\+?\d/.test(String(s.phone)) ? row('Phone', escRfq(s.phone)) : '') +
-    (hasWhatsAppForRfqUi(s, rfq)
+    (hasWhatsAppForRfqUi(s)
       ? row(
           'WhatsApp',
           escRfq(s.whatsappDisplay || s.whatsapp) +
             (s.whatsappTryOnly
-              ? ' <span style="color:#ffb020">(try — verify listing / Truecaller)</span>'
-              : ' <span style="color:#3dd68c">(verified on listing)</span>') +
+              ? ' <span style="color:#ffb020">(demo — tap Send in WhatsApp)</span>'
+              : ' <span style="color:#3dd68c">(verified)</span>') +
             (rfq && rfqWameUrlForSupplier(rfq, s)
               ? '<br><a class="rfq-wame-btn" href="' +
                 escRfq(rfqWameUrlForSupplier(rfq, s)) +
-                '" target="_blank" rel="noopener">' +
-                (s.whatsappTryOnly ? 'Try send quotation on WhatsApp' : 'Send quotation (tap Send in WhatsApp)') +
-                '</a>'
+                '" target="_blank" rel="noopener">Send quotation on WhatsApp</a>'
               : '')
         )
-      : s.phone && rfq && rfq.whatsappTryPhone === false
+      : s.phone
         ? row(
             'WhatsApp',
-            '<span style="opacity:0.75">No verified WhatsApp on listing (safe mode)</span>'
+            '<span style="opacity:0.75">Phone on listing — run RFQ again if no green link (needs deploy with try-phone)</span>'
           )
-        : s.phone
-          ? row(
-              'WhatsApp',
-              '<span style="opacity:0.75">No link — only call number on listing</span>'
-            )
-          : '') +
+        : '') +
     (s.moq ? row('MOQ', escRfq(s.moq)) : '') +
     (s.priceHint ? row('Price', escRfq(s.priceHint)) : '') +
     (s.rating ? row('Rating', escRfq(s.rating)) : '') +
@@ -2485,12 +2469,9 @@ function appendRfqDetailsToBubble(el, rfq) {
   });
   const wa = rfq.whatsappSendResult;
   if (wa && wa.manual && wa.wameLinks && wa.wameLinks.length) {
-    const tryN2 = wa.wameLinks.filter((l) => l.unverified).length;
     cards +=
-      '<div class="rfq-wame-panel"><strong>WhatsApp quotation (free)</strong>' +
-      (tryN2
-        ? '<div style="opacity:0.85;margin-top:4px">Verify IndiaMART listing &amp; Truecaller before Send.</div>'
-        : '<div style="opacity:0.85;margin-top:4px">Verified WhatsApp — confirm company on listing, then tap Send.</div>') +
+      '<div class="rfq-wame-panel"><strong>WhatsApp quotation (demo)</strong>' +
+      '<div style="opacity:0.85;margin-top:4px">Open each link → tap Send in WhatsApp.</div>' +
       '<ul>';
     wa.wameLinks.forEach((l, i) => {
       cards += rfqWameListItemHtml(l, i);

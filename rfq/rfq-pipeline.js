@@ -573,9 +573,7 @@ async function sendRfqViaWhatsApp(suppliers, intent) {
       mode: 'wame',
       safetyMode: whatsappSafetyMode(),
       note: renderWaMeMode()
-        ? phoneFallbackEnabled()
-          ? 'FREE on Render: verify each number (listing / Truecaller) before Send — try-links use call numbers.'
-          : 'FREE on Render: verified WhatsApp links only — open listing to double-check, then tap Send.'
+        ? 'FREE on Render: open each wa.me link on your phone → tap Send (demo uses listing phone numbers).'
         : 'FREE mode: open each wa.me link and tap Send in WhatsApp (no Twilio needed).'
     };
   }
@@ -775,14 +773,8 @@ function formatRfqSummary(campaign, sendResult) {
   const waResult = campaign.whatsappSendResult;
   if (waResult) {
     if (waResult.manual && waResult.wameLinks?.length) {
-      const tryOnly = waResult.wameLinks.filter((l) => l.unverified).length;
-      const verifiedN = waResult.wameLinks.length - tryOnly;
       lines.push(
-        tryOnly && verifiedN
-          ? `RFQ WhatsApp: ${verifiedN} verified + ${tryOnly} try — check listing before Send:`
-          : tryOnly
-            ? `RFQ WhatsApp (TRY): ${waResult.wameLinks.length} link(s) — verify on IndiaMART / Truecaller before Send:`
-            : `RFQ WhatsApp (verified): ${waResult.wameLinks.length} link(s) — confirm company on listing, then tap Send:`
+        `RFQ WhatsApp (demo): ${waResult.wameLinks.length} tap-to-send link(s) — open each and tap Send:`
       );
       waResult.wameLinks.forEach((l, i) => {
         const tag = l.unverified ? ' [try]' : '';
@@ -984,19 +976,13 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
         campaign.warnings = campaign.warnings || [];
         const tryN = (whatsappSendResult.wameLinks || []).filter((l) => l.unverified).length;
         campaign.warnings.push(
-          tryN
-            ? `WhatsApp: ${whatsappSendResult.linkCount} try-link(s) — verify on IndiaMART / Truecaller before Send.`
-            : `WhatsApp: ${whatsappSendResult.linkCount} verified link(s) — confirm company on listing, then tap Send.`
+          `WhatsApp (demo): ${whatsappSendResult.linkCount} tap-to-send link(s) — open each and tap Send in WhatsApp.`
         );
       }
       updateCampaign(campaign);
     } else {
       campaign.warnings = campaign.warnings || [];
-      campaign.warnings.push(
-        phoneFallbackEnabled()
-          ? 'No WhatsApp numbers found on top suppliers.'
-          : 'No verified WhatsApp on listings (safe mode). Optional: RFQ_WHATSAPP_TRY_PHONE=1 on Render — then verify each number before Send.'
-      );
+      campaign.warnings.push('No WhatsApp numbers found on top suppliers.');
       updateCampaign(campaign);
     }
   }

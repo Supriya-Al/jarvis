@@ -151,9 +151,9 @@
         d.searchConfigured ? '<span class="pill ok">Google CSE (optional)</span>' : '<span class="pill">No CSE (OK)</span>',
         d.smtpConfigured ? '<span class="pill ok">SMTP ' + esc(d.smtpUser) + '</span>' : '<span class="pill bad">SMTP not set</span>',
         d.whatsappConfigured ? '<span class="pill ok">WhatsApp (Twilio)</span>' : '<span class="pill">WhatsApp wa.me / Twilio</span>',
-        d.whatsappTryPhone === false
-          ? '<span class="pill ok">WA verified-only</span>'
-          : '<span class="pill">WA try-phone</span>'
+        d.whatsappTryPhone !== false
+          ? '<span class="pill ok">WA demo links</span>'
+          : '<span class="pill">WA verified-only</span>'
       ].join(' ');
       const modeEl = document.getElementById('rfq-mode-status');
       if (modeEl) {
