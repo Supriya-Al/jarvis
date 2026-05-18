@@ -107,6 +107,13 @@ if (process.env.RENDER) {
 if (renderWaMeMode()) {
   console.log('   (WHATSAPP_WEB is disabled on Render — this is expected)');
 }
+const { phoneFallbackEnabled: waTryPhone } = require('./lib/whatsapp-safety');
+console.log(
+  'RFQ WhatsApp safety:',
+  waTryPhone()
+    ? 'TRY_PHONE on — wa.me from call numbers (verify listing / Truecaller before Send)'
+    : 'verified-only — wa.me only from WhatsApp links on page (Render default; set RFQ_WHATSAPP_TRY_PHONE=1 to allow call numbers)'
+);
 console.log('RFQ UI: /rfq');
 {
   const { rfqModeLabel } = require('./lib/rfq-mode');

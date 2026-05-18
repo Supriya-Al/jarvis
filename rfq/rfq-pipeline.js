@@ -988,22 +988,14 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
             ? `WhatsApp: ${whatsappSendResult.linkCount} try-link(s) — verify on IndiaMART / Truecaller before Send.`
             : `WhatsApp: ${whatsappSendResult.linkCount} verified link(s) — confirm company on listing, then tap Send.`
         );
-      } else if (useWhatsApp && waCount === 0) {
-        campaign.warnings = campaign.warnings || [];
-        campaign.warnings.push(
-          phoneFallbackEnabled()
-            ? 'No WhatsApp numbers found on top suppliers.'
-            : 'No verified WhatsApp on listings (safe mode). Optional: RFQ_WHATSAPP_TRY_PHONE=1 on Render — then verify each number before Send.'
-        );
       }
       updateCampaign(campaign);
     } else {
-      const withPhone = targets.filter((s) => s.phone).length;
       campaign.warnings = campaign.warnings || [];
       campaign.warnings.push(
-        withPhone
-          ? 'No WhatsApp links built — set RFQ_WHATSAPP_TRY_PHONE=1 (default) or check phone numbers on listings.'
-          : 'No WhatsApp numbers found on top-5 pages — RFQ not sent via WhatsApp.'
+        phoneFallbackEnabled()
+          ? 'No WhatsApp numbers found on top suppliers.'
+          : 'No verified WhatsApp on listings (safe mode). Optional: RFQ_WHATSAPP_TRY_PHONE=1 on Render — then verify each number before Send.'
       );
       updateCampaign(campaign);
     }
