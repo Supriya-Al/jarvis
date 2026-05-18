@@ -192,29 +192,50 @@ function parseTokenJson(raw) {
   }
 }
 
+function readTokenFile() {
+  if (!fs.existsSync(TOKEN_PATH)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
+  } catch (e) {
+    console.error('[auth] Could not read', TOKEN_PATH, e.message);
+    return null;
+  }
+}
+
+/** Prefer newer OAuth file token (mobile sign-in) over stale GOOGLE_TOKEN_JSON env. */
+function fileTokenPreferred(fileTok, envTok) {
+  if (!fileTok?.refresh_token) return false;
+  if (!envTok?.refresh_token) return true;
+  const fe = Number(fileTok.expiry_date) || 0;
+  const ee = Number(envTok.expiry_date) || 0;
+  return fe >= ee;
+}
+
 function readStoredTokens() {
   if (cachedOAuthTokens) return cachedOAuthTokens;
 
   const fromEnv = parseTokenJson(process.env.GOOGLE_TOKEN_JSON || '');
+  const fromFile = readTokenFile();
+
+  if (fileTokenPreferred(fromFile, fromEnv)) {
+    cachedOAuthTokens = fromFile;
+    return fromFile;
+  }
+
   if (fromEnv?.access_token || fromEnv?.refresh_token) {
     cachedOAuthTokens = fromEnv;
     return fromEnv;
+  }
+
+  if (fromFile?.access_token || fromFile?.refresh_token) {
+    cachedOAuthTokens = fromFile;
+    return fromFile;
   }
 
   const refreshOnly = (process.env.GOOGLE_REFRESH_TOKEN || '').trim();
   if (refreshOnly) {
     cachedOAuthTokens = { refresh_token: refreshOnly };
     return cachedOAuthTokens;
-  }
-
-  if (fs.existsSync(TOKEN_PATH)) {
-    try {
-      const t = JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8'));
-      cachedOAuthTokens = t;
-      return t;
-    } catch (e) {
-      console.error('[auth] Could not read', TOKEN_PATH, e.message);
-    }
   }
   return null;
 }
@@ -369,10 +390,12 @@ app.get('/auth/status', async (req, res) => {
 // ─────────────────────────────────────────────
 
 app.get('/auth/google', (req, res) => {
+  const mobile = req.query.mobile === '1' || req.query.mobile === 'true';
   const url = oauth2Client.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
-    scope: SCOPES
+    scope: SCOPES,
+    state: mobile ? 'jarvis_mobile' : undefined
   });
   res.redirect(url);
 });
@@ -386,7 +409,28 @@ app.get('/auth/callback', async (req, res) => {
     const { tokens } = await oauth2Client.getToken(code);
     oauth2Client.setCredentials(tokens);
     persistTokens(tokens);
+    cachedOAuthTokens = tokens;
     console.log('[auth] OAuth complete — source:', tokenSourceLabel());
+
+    const mobileDone = req.query.state === 'jarvis_mobile';
+    if (mobileDone) {
+      const json = JSON.stringify(tokens);
+      const escaped = json.replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+      const renderNote = process.env.RENDER
+        ? '<p class="ok">On Render: also paste this JSON into <strong>GOOGLE_TOKEN_JSON</strong> so auth survives redeploy.</p>'
+        : '';
+      return res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>JARVIS — Signed in</title>
+<meta http-equiv="refresh" content="2;url=jarvis://auth/success">
+<style>body{font-family:system-ui;background:#0a1520;color:#b8eaf8;padding:24px;text-align:center}
+h1{color:#00d4ff}a.btn{display:inline-block;margin-top:16px;padding:12px 20px;background:#00d4ff22;border:1px solid #00d4ff;color:#00d4ff;text-decoration:none;border-radius:6px}
+.ok{color:#0f8;font-size:13px;margin-top:12px}</style></head><body>
+<h1>Google connected</h1>
+<p>Returning to JARVIS app…</p>
+<a class="btn" href="jarvis://auth/success">Open JARVIS app</a>
+${renderNote}
+<textarea readonly id="tok" style="display:none">${escaped}</textarea>
+</body></html>`);
+    }
 
     if (process.env.RENDER) {
       const json = JSON.stringify(tokens);

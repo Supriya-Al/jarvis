@@ -951,11 +951,11 @@ function openGoogleAuth() {
   if (IS_JARVIS_APP && window.JarvisNativeBridge) {
     try {
       window.JarvisNativeBridge.postMessage(JSON.stringify({ type: 'auth' }));
-      toast('Opening Google sign-in in Chrome, sir. Return here and tap refresh when done.', 'info');
+      toast('Opening Google sign-in in Chrome, sir. App will refresh when done.', 'info');
       return;
     } catch (e) {}
   }
-  window.location.href = '/auth/google';
+  window.location.href = IS_JARVIS_APP ? '/auth/google?mobile=1' : '/auth/google';
 }
 
 // ── AUTH CHECK ──
