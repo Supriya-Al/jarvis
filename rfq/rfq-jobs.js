@@ -25,6 +25,8 @@ function startRfqJob(userMessage, runPipeline) {
   pruneJobs();
 
   (async () => {
+    const t0 = Date.now();
+    console.log('[RFQ job] started', id);
     try {
       job.stage = 'searching';
       const result = await runPipeline(userMessage);
@@ -32,12 +34,13 @@ function startRfqJob(userMessage, runPipeline) {
       job.stage = 'complete';
       job.result = result;
       job.finishedAt = Date.now();
+      console.log('[RFQ job] done', id, '|', Math.round((job.finishedAt - t0) / 1000) + 's');
     } catch (e) {
       job.status = 'error';
       job.stage = 'failed';
       job.error = e.message || String(e);
       job.finishedAt = Date.now();
-      console.error('[RFQ job]', id, job.error);
+      console.error('[RFQ job] failed', id, '|', Math.round((job.finishedAt - t0) / 1000) + 's |', job.error);
     }
   })();
 

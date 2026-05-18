@@ -95,7 +95,7 @@ if (process.env.RENDER) {
     console.log('   Optional auto-send: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM');
   }
 } else if (waWeb()) {
-  console.log(`RFQ WhatsApp (FREE): WHATSAPP_WEB=1 — link at ${getPublicBaseUrl()}/whatsapp`);
+  console.log(`RFQ WhatsApp (FREE): WHATSAPP_WEB=1 — open ${getPublicBaseUrl()}/whatsapp to scan QR`);
   startWhatsAppWebIfEnabled();
 } else if (waReady()) {
   console.log('RFQ WhatsApp: Twilio configured');
@@ -1739,9 +1739,10 @@ app.get('/whatsapp', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'whatsapp.html'));
 });
 
-app.get('/api/whatsapp/status', (req, res) => {
-  const st = getWhatsAppStatus();
+app.get('/api/whatsapp/status', async (req, res) => {
   const mod = require('./lib/whatsapp-send');
+  if (mod.webEnabled()) await mod.ensureWhatsAppWebStarted().catch(() => {});
+  const st = getWhatsAppStatus();
   res.json({
     ...st,
     qrDataUrl: mod.lastQrDataUrl || null

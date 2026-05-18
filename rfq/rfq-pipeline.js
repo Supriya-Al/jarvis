@@ -458,7 +458,7 @@ async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10, inte
   await enrichSuppliersFromProfiles(suppliers, profileLimit);
   const beforeSerpEmail = suppliers.filter((s) => s.email).length;
   await serpApiEnrichMissingEmails(suppliers, rfqIntent, {
-    maxHunts: rfqFastMode() ? 4 : 8
+    maxHunts: rfqFastMode() ? 3 : 4
   });
   const afterSerpEmail = suppliers.filter((s) => s.email).length;
   if (afterSerpEmail > beforeSerpEmail) {
@@ -606,11 +606,12 @@ async function sendRfqViaWhatsApp(suppliers, intent) {
       results: plan.results,
       wameLinks: plan.wameLinks,
       manual: true,
+      autoOpen: plan.autoOpen !== false,
       mode: 'wame',
       safetyMode: whatsappSafetyMode(),
       note: renderWaMeMode()
-        ? 'FREE on Render: open each wa.me link on your phone → tap Send (demo uses listing phone numbers).'
-        : 'FREE mode: open each wa.me link and tap Send in WhatsApp (no Twilio needed).'
+        ? 'Opening each WhatsApp chat automatically — tap Send once per supplier (WhatsApp security).'
+        : 'Opening each WhatsApp chat automatically — tap Send once per supplier.'
     };
   }
 
@@ -727,6 +728,7 @@ function isRfqIntent(text) {
     /\b(product|item|goods)\b/i.test(t);
   const hasQty =
     /\b(\d+)\s*(units?|pieces?|pcs|qty|quantity|bottles?)\b/i.test(t) ||
+    /\b(\d+)\s+and\s+budget/i.test(t) ||
     /\bquantity\s+(is\s+)?\d+/i.test(t) ||
     /\bqty\s*[:=]?\s*\d+/i.test(t);
   const hasBudget =
@@ -852,12 +854,18 @@ function formatRfqSummary(campaign, sendResult) {
   return lines.join('\n').trim();
 }
 
+function logRfqStage(label) {
+  console.log('[RFQ]', label, '| mode:', require('../lib/rfq-mode').rfqModeLabel());
+}
+
 async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
   const warnings = [];
+  logRfqStage('pipeline start');
   if (!getGeminiApiKeyFromEnv()) {
     warnings.push('GEMINI_API_KEY missing — set at https://aistudio.google.com/apikey (used for AI + web search fallback).');
   }
 
+  logRfqStage('parsing intent');
   const intent = await parseUserIntent(userMessage, callGeminiJson);
   const importedUrls = parseProfileUrlsFromInput(
     options.profileUrls ?? options.importUrls ?? options.importedUrls ?? ''
@@ -868,6 +876,7 @@ async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
     );
   }
 
+  logRfqStage('searching suppliers (SerpAPI + Gemini — can take 1–3 min if RFQ_FULL=1)');
   let suppliers = await searchSuppliers(intent);
   if (importedUrls.length) {
     const imported = suppliersFromImportedUrls(importedUrls, intent);
@@ -895,6 +904,7 @@ async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
     console.log('[RFQ] search provider:', searchProvider, '| suppliers:', suppliers.length);
   }
 
+  logRfqStage('enriching profiles + emails + WhatsApp');
   suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 15, intent);
   sanitizeAllSupplierContacts(suppliers);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
@@ -985,6 +995,7 @@ async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
  * Full automatic flow: search → filter → top 10 → top 5 → send RFQ (no follow-up questions).
  */
 async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
+  logRfqStage('auto pipeline (email + WhatsApp)');
   const campaign = await runRfqPipeline(userMessage, callGeminiJson, options);
   let sendResult = null;
   let whatsappSendResult = null;
@@ -1005,6 +1016,7 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
 
   if (useWhatsApp) {
     if (waCount > 0) {
+      logRfqStage('sending WhatsApp RFQ to ' + waCount + ' supplier(s)');
       whatsappSendResult = await sendRfqViaWhatsApp(targets, campaign.intent);
       campaign.whatsappSent = !whatsappSendResult.manual && (whatsappSendResult.sent || 0) > 0;
       campaign.whatsappSendResult = whatsappSendResult;
@@ -1012,7 +1024,7 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
         campaign.warnings = campaign.warnings || [];
         const tryN = (whatsappSendResult.wameLinks || []).filter((l) => l.unverified).length;
         campaign.warnings.push(
-          `WhatsApp (demo): ${whatsappSendResult.linkCount} tap-to-send link(s) — open each and tap Send in WhatsApp.`
+          `WhatsApp: opening ${whatsappSendResult.linkCount} chat(s) automatically — tap Send in WhatsApp for each supplier.`
         );
       }
       updateCampaign(campaign);

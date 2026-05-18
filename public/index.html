@@ -159,6 +159,14 @@ header{
 .rfq-wame-btn{display:inline-block;margin-top:6px;color:var(--g)!important;font-weight:bold;cursor:pointer;text-decoration:underline;}
 .rfq-wa-warn{display:block;margin-top:4px;font-size:11px;color:#ffb020;line-height:1.4;}
 .rfq-summary-txt{white-space:pre-wrap;margin-bottom:4px;}
+#rfq-wa-auto-overlay{display:none;position:fixed;inset:0;z-index:900;background:rgba(0,8,20,0.92);align-items:center;justify-content:center;padding:20px;}
+.rfq-wa-auto-box{max-width:420px;width:100%;background:#001828;border:1px solid var(--g);border-radius:10px;padding:20px;font-size:12px;line-height:1.6;color:#b8eaf8;box-shadow:0 0 40px rgba(0,255,136,0.15);}
+.rfq-wa-auto-box strong{color:var(--g);font-size:14px;}
+.rfq-wa-auto-actions{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap;}
+.rfq-wa-auto-actions button{font-family:inherit;font-size:11px;padding:10px 16px;border-radius:6px;cursor:pointer;border:1px solid var(--c3);background:rgba(0,212,255,0.1);color:var(--c);}
+.rfq-wa-auto-actions button.primary{border-color:var(--g);background:rgba(0,255,136,0.15);color:var(--g);}
+.rfq-wa-auto-progress{height:4px;background:rgba(0,212,255,0.15);border-radius:2px;margin-top:12px;overflow:hidden;}
+.rfq-wa-auto-progress i{display:block;height:100%;background:var(--g);transition:width 0.3s;}
 
 /* COMPOSE MODAL */
 .compose-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:500;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(4px);padding:max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));overflow-y:auto;-webkit-overflow-scrolling:touch;}
@@ -742,7 +750,7 @@ header{
 
   <div id="auth-banner">
     ⚠ GOOGLE AUTHENTICATION REQUIRED — SOME MODULES OFFLINE
-    <button class="auth-btn" onclick="window.location='/auth/google'">AUTHENTICATE →</button>
+    <button class="auth-btn" onclick="openGoogleAuth()">AUTHENTICATE →</button>
   </div>
 
   <div class="main">
@@ -869,7 +877,8 @@ header{
 
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
 const IS_ANDROID = /Android/.test(navigator.userAgent);
-const IS_MOBILE = IS_IOS || IS_ANDROID || (window.innerWidth <= 768);
+const IS_JARVIS_APP = /JarvisAndroid\/\d/i.test(navigator.userAgent);
+const IS_MOBILE = IS_IOS || IS_ANDROID || IS_JARVIS_APP || (window.innerWidth <= 768);
 const IS_HTTPS = location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
 const SR_CLASS = window.SpeechRecognition || window.webkitSpeechRecognition;
 const HAS_SR = !!SR_CLASS;
@@ -935,6 +944,18 @@ function show(id, btn) {
   document.querySelectorAll('.nav').forEach(n => n.classList.remove('on'));
   document.getElementById('panel-' + id).classList.add('on');
   if (btn) btn.classList.add('on');
+}
+
+// ── GOOGLE AUTH (WebView blocks OAuth — native app opens Chrome) ──
+function openGoogleAuth() {
+  if (IS_JARVIS_APP && window.JarvisNativeBridge) {
+    try {
+      window.JarvisNativeBridge.postMessage(JSON.stringify({ type: 'auth' }));
+      toast('Opening Google sign-in in Chrome, sir. Return here and tap refresh when done.', 'info');
+      return;
+    } catch (e) {}
+  }
+  window.location.href = '/auth/google';
 }
 
 // ── AUTH CHECK ──
@@ -1259,11 +1280,12 @@ window.addEventListener('DOMContentLoaded', () => {
       cloudSttAvailable = !!d.available;
       try {
         const off = localStorage.getItem('jarvis_cloud_stt') === '0';
-        // Laptop + phone: use Gemini cloud mic when available (avoids Windows Web Speech mic conflicts)
-        useCloudStt = cloudSttAvailable && !off;
+        // Laptop + phone + JARVIS Android app: Gemini cloud mic (best accuracy)
+        useCloudStt = cloudSttAvailable && (!off || IS_JARVIS_APP);
       } catch (e) {
         useCloudStt = cloudSttAvailable;
       }
+      if (IS_JARVIS_APP && cloudSttAvailable) useCloudStt = true;
       if (useCloudStt) {
         const hint = document.querySelector('.vo-hint');
         if (hint) {
@@ -2049,6 +2071,198 @@ function addVoiceLine(who, text, opts) {
   while (wrap.children.length > keep) wrap.removeChild(wrap.firstChild);
 }
 
+var rfqWaAutoState = null;
+
+function isMobileWaDevice() {
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+}
+
+function waNativeOpenUrl(apiUrl) {
+  try {
+    const u = new URL(apiUrl);
+    const phone = u.searchParams.get('phone');
+    const text = u.searchParams.get('text') || '';
+    if (phone && isMobileWaDevice()) {
+      return 'whatsapp://send?phone=' + phone + (text ? '&text=' + text : '');
+    }
+  } catch (e) { /* use https url */ }
+  return apiUrl;
+}
+
+function cancelRfqWhatsAppAutoSend() {
+  if (rfqWaAutoState) {
+    rfqWaAutoState.cancelled = true;
+    if (rfqWaAutoState.timer) clearTimeout(rfqWaAutoState.timer);
+    if (rfqWaAutoState.visHandler) {
+      document.removeEventListener('visibilitychange', rfqWaAutoState.visHandler);
+    }
+    rfqWaAutoState = null;
+  }
+  const ov = document.getElementById('rfq-wa-auto-overlay');
+  if (ov) ov.style.display = 'none';
+}
+
+function ensureWaAutoOverlay() {
+  let ov = document.getElementById('rfq-wa-auto-overlay');
+  if (ov) return ov;
+  ov = document.createElement('div');
+  ov.id = 'rfq-wa-auto-overlay';
+  ov.innerHTML =
+    '<div class="rfq-wa-auto-box">' +
+    '<div class="rfq-wa-auto-body"></div>' +
+    '<div class="rfq-wa-auto-progress"><i style="width:0%"></i></div>' +
+    '<div class="rfq-wa-auto-actions">' +
+    '<button type="button" class="primary" id="rfq-wa-auto-next">Next now</button>' +
+    '<button type="button" id="rfq-wa-auto-stop">Stop</button>' +
+    '</div></div>';
+  document.body.appendChild(ov);
+  return ov;
+}
+
+function updateWaAutoOverlay(html, pct) {
+  const ov = ensureWaAutoOverlay();
+  ov.style.display = 'flex';
+  const body = ov.querySelector('.rfq-wa-auto-body');
+  const bar = ov.querySelector('.rfq-wa-auto-progress i');
+  if (body) body.innerHTML = html;
+  if (bar) bar.style.width = Math.min(100, Math.max(0, pct || 0)) + '%';
+  const stopBtn = document.getElementById('rfq-wa-auto-stop');
+  const nextBtn = document.getElementById('rfq-wa-auto-next');
+  if (stopBtn && !stopBtn.dataset.bound) {
+    stopBtn.dataset.bound = '1';
+    stopBtn.addEventListener('click', cancelRfqWhatsAppAutoSend);
+  }
+  if (nextBtn && !nextBtn.dataset.bound) {
+    nextBtn.dataset.bound = '1';
+    nextBtn.addEventListener('click', function () {
+      if (rfqWaAutoState && rfqWaAutoState.runNext) rfqWaAutoState.runNext(true);
+    });
+  }
+}
+
+function openWaRfqUrl(apiUrl, state) {
+  const url = waNativeOpenUrl(apiUrl);
+  if (state.mobile) {
+    window.location.href = url;
+    return;
+  }
+  try {
+    if (!state.popup || state.popup.closed) {
+      state.popup = window.open(url, 'jarvis_wa_rfq', 'width=540,height=780');
+    } else {
+      state.popup.location.href = url;
+      state.popup.focus();
+    }
+  } catch (e) {
+    state.popup = null;
+  }
+  if (!state.popup) window.open(url, '_blank');
+}
+
+/** Auto-open WhatsApp for each RFQ (tap Send once per chat — WhatsApp security). */
+function startRfqWhatsAppAutoSend(wameLinks, opts) {
+  opts = opts || {};
+  if (localStorage.getItem('jarvis_wa_auto') === '0' && !opts.force) return;
+  const links = (wameLinks || []).filter(function (l) {
+    return l && l.url;
+  });
+  if (!links.length) return;
+
+  cancelRfqWhatsAppAutoSend();
+  const mobile = isMobileWaDevice();
+  const state = { index: 0, links: links, cancelled: false, popup: null, mobile: mobile, timer: null, visHandler: null };
+  rfqWaAutoState = state;
+
+  function clearWait() {
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = null;
+    if (state.visHandler) {
+      document.removeEventListener('visibilitychange', state.visHandler);
+      state.visHandler = null;
+    }
+  }
+
+  function scheduleNext(ms) {
+    clearWait();
+    if (state.cancelled) return;
+    state.timer = setTimeout(function () {
+      state.runNext(false);
+    }, ms);
+  }
+
+  state.runNext = function (manual) {
+    clearWait();
+    if (state.cancelled) return;
+    if (state.index >= state.links.length) {
+      updateWaAutoOverlay(
+        '<strong>All chats opened</strong><br>Tap Send in WhatsApp for any supplier you skipped.',
+        100
+      );
+      setTimeout(cancelRfqWhatsAppAutoSend, 4000);
+      return;
+    }
+    const l = state.links[state.index];
+    const n = state.index + 1;
+    const pct = (n / state.links.length) * 100;
+    updateWaAutoOverlay(
+      '<strong>WhatsApp ' +
+        n +
+        ' / ' +
+        state.links.length +
+        '</strong><br>' +
+        escRfq(l.name || 'Supplier') +
+        '<br><small style="opacity:0.85">' +
+        (mobile
+          ? 'WhatsApp opens on your phone — tap <b>Send</b>, then return here for the next supplier.'
+          : 'WhatsApp opens in a window — tap <b>Send</b>, then we open the next supplier.') +
+        '</small>',
+      pct
+    );
+    openWaRfqUrl(l.url, state);
+    state.index++;
+    if (state.index >= state.links.length) {
+      setTimeout(function () {
+        if (!state.cancelled) state.runNext(false);
+      }, mobile ? 2000 : 4500);
+      return;
+    }
+    if (mobile) {
+      state.visHandler = function () {
+        if (document.visibilityState === 'visible' && !state.cancelled) {
+          clearWait();
+          scheduleNext(manual ? 400 : 1500);
+        }
+      };
+      document.addEventListener('visibilitychange', state.visHandler);
+      state.timer = setTimeout(function () {
+        clearWait();
+        scheduleNext(800);
+      }, 90000);
+    } else {
+      scheduleNext(manual ? 500 : 5500);
+    }
+  };
+
+  updateWaAutoOverlay(
+    '<strong>Auto WhatsApp RFQ</strong><br>Opening ' +
+      links.length +
+      ' supplier chat(s). Tap Send once per chat (required by WhatsApp).',
+    0
+  );
+  setTimeout(function () {
+    state.runNext(false);
+  }, 600);
+}
+
+function maybeAutoSendRfqWhatsApp(rfq) {
+  if (!rfq || !rfq.whatsappSendResult) return;
+  const wa = rfq.whatsappSendResult;
+  if (!wa.manual && (wa.sent || 0) > 0) return;
+  if (wa.autoOpen === false) return;
+  if (!wa.wameLinks || !wa.wameLinks.length) return;
+  startRfqWhatsAppAutoSend(wa.wameLinks, {});
+}
+
 function appendRfqToVoice(rfq, summary) {
   const wrap = document.getElementById('vo-transcript');
   if (!wrap || !rfq) return;
@@ -2067,7 +2281,7 @@ function appendRfqToVoice(rfq, summary) {
     wPanel.className = 'rfq-wame-panel';
     wPanel.innerHTML =
       '<strong>WhatsApp quotation</strong>' +
-      '<div style="opacity:0.85;margin-top:4px">Tap green link → WhatsApp opens with quotation → tap Send. Check listing if marked try phone.</div>' +
+      '<div style="opacity:0.85;margin-top:4px">Auto-opens each WhatsApp chat — tap Send once per supplier. Links below if needed.</div>' +
       '<ul>' +
       wa.wameLinks.map((l, i) => rfqWameListItemHtml(l, i, rfq)).join('') +
       '</ul>';
@@ -2098,7 +2312,7 @@ async function pollRfqJob(jobId, opts) {
     tick++;
   }, 5000);
 
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 120; i++) {
     await new Promise((r) => setTimeout(r, 2000));
     try {
       const r = await fetch('/api/rfq/job/' + encodeURIComponent(jobId));
@@ -2121,16 +2335,15 @@ async function pollRfqJob(jobId, opts) {
           if (wa) tail += ', ' + wa + ' with WhatsApp';
           if (waSent) tail += '. ' + waSent + ' quotation messages sent on WhatsApp';
           else if (waLinks) {
-            const tryN = (waRes.wameLinks || []).filter((l) => l.unverified).length;
             tail +=
-              '. ' +
+              '. Opening ' +
               waRes.linkCount +
-              (tryN ? ' try-WhatsApp links' : ' WhatsApp links') +
-              ' — tap green buttons on screen';
+              ' WhatsApp chats automatically — tap Send in each chat';
           }
           speakReply('Supplier sourcing complete. ' + tail + '. Scroll for details, sir.', replyLang);
         }
         document.getElementById('chat-msgs').scrollTop = 99999;
+        if (d.rfq) maybeAutoSendRfqWhatsApp(d.rfq);
         setOrbState('idle');
         return d;
       }
@@ -2147,10 +2360,36 @@ async function pollRfqJob(jobId, opts) {
   clearInterval(progressIv);
   if (el && el.querySelector) {
     el.querySelector('.msg-bub').textContent =
-      'RFQ is taking longer than expected. Tap BACK TO CHAT to see results when ready, sir.';
+      'RFQ is still running on the server (email search can take 2–3 min). Tap BACK TO CHAT — results will appear when the job finishes, sir.';
   }
+  pollRfqJobInBackground(jobId, opts);
   setOrbState('idle');
   return null;
+}
+
+/** Keep polling after voice UI timeout so chat still gets results. */
+async function pollRfqJobInBackground(jobId, opts) {
+  opts = opts || {};
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const r = await fetch('/api/rfq/job/' + encodeURIComponent(jobId));
+      const d = await r.json();
+      if (d.status !== 'done' && d.status !== 'error') continue;
+      if (d.status === 'done' && d.rfq) {
+        const chatMsgs = document.getElementById('chat-msgs');
+        if (chatMsgs && !chatMsgs.querySelector('[data-rfq-job="' + jobId + '"]')) {
+          const reply = d.reply || 'Supplier sourcing complete, sir.';
+          const row = addMsg('jarvis', reply);
+          row.setAttribute('data-rfq-job', jobId);
+          appendRfqDetailsToBubble(row, d.rfq);
+          if (opts.voiceMode) appendRfqToVoice(d.rfq, reply);
+          maybeAutoSendRfqWhatsApp(d.rfq);
+        }
+      }
+      return;
+    } catch (e) { /* retry */ }
+  }
 }
 
 // ── PROCESS VOICE QUERY ──
@@ -2221,6 +2460,7 @@ async function processVoiceQuery(text) {
       el.querySelector('.msg-bub').textContent = reply;
       appendRfqDetailsToBubble(el, d.rfq);
       appendRfqToVoice(d.rfq, reply);
+      maybeAutoSendRfqWhatsApp(d.rfq);
       speakReply('Supplier sourcing complete, sir.', replyLang);
       document.getElementById('chat-msgs').scrollTop = 99999;
       return;
@@ -2554,7 +2794,7 @@ function appendRfqDetailsToBubble(el, rfq) {
   if (wa && wa.manual && wa.wameLinks && wa.wameLinks.length) {
     cards +=
       '<div class="rfq-wame-panel"><strong>WhatsApp quotation</strong>' +
-      '<div style="opacity:0.85;margin-top:4px">Tap green link → WhatsApp opens with quotation → tap Send. Check listing if marked try phone.</div>' +
+      '<div style="opacity:0.85;margin-top:4px">Auto-opens each WhatsApp chat — tap Send once per supplier. Links below if needed.</div>' +
       '<ul>';
     wa.wameLinks.forEach((l, i) => {
       cards += rfqWameListItemHtml(l, i, rfq);
@@ -2602,6 +2842,7 @@ async function askJarvis(text) {
     if (d.rfq) {
       el.querySelector('.msg-bub').textContent = reply;
       appendRfqDetailsToBubble(el, d.rfq);
+      maybeAutoSendRfqWhatsApp(d.rfq);
       document.getElementById('chat-msgs').scrollTop = 99999;
       return;
     }
