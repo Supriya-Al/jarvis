@@ -2057,7 +2057,12 @@ async function pollRfqJob(jobId, opts) {
         if (voiceMode) {
           appendRfqToVoice(d.rfq, reply);
           const em = (d.rfq && d.rfq.counts && d.rfq.counts.withEmail) || 0;
-          speakReply('Supplier sourcing complete. ' + em + ' suppliers with email. Scroll for details, sir.', replyLang);
+          const wa = (d.rfq && d.rfq.counts && d.rfq.counts.withWhatsApp) || 0;
+          const waSent = d.rfq && d.rfq.whatsappSendResult && d.rfq.whatsappSendResult.sent;
+          let tail = em + ' suppliers with email';
+          if (wa) tail += ', ' + wa + ' with WhatsApp';
+          if (waSent) tail += '. ' + waSent + ' quotation messages sent on WhatsApp';
+          speakReply('Supplier sourcing complete. ' + tail + '. Scroll for details, sir.', replyLang);
         }
         document.getElementById('chat-msgs').scrollTop = 99999;
         setOrbState('idle');
@@ -2106,7 +2111,7 @@ async function isSupplierRfqIntent(text) {
 function rfqProgressMessage() {
   return (
     'Running supplier sourcing automatically, sir.\n\n' +
-    'Searching IndiaMART, Alibaba, Made-in-China → opening each company profile → extracting emails & phones → AI rank → top 10 → top 5 → RFQ send.\n\n' +
+    'Searching IndiaMART, Alibaba, Made-in-China → extracting emails, phones & WhatsApp → AI rank → top 10 → top 5 → auto-send RFQ (email or WhatsApp).\n\n' +
     'This may take 1–2 minutes. Please wait…'
   );
 }
@@ -2367,6 +2372,7 @@ function rfqCardHtml(s, rank, isTop5) {
     row('Profile', url) +
     row('Email', escRfq(em && em.includes('@') ? em : '—') + (s.emailSource && em && em.includes('@') ? ' <span style="opacity:0.6">(' + escRfq(s.emailSource) + ')</span>' : '')) +
     (s.phone && /^\+?\d/.test(String(s.phone)) ? row('Phone', escRfq(s.phone)) : '') +
+    (s.whatsappDisplay || s.whatsapp ? row('WhatsApp', escRfq(s.whatsappDisplay || s.whatsapp)) : '') +
     (s.moq ? row('MOQ', escRfq(s.moq)) : '') +
     (s.priceHint ? row('Price', escRfq(s.priceHint)) : '') +
     (s.rating ? row('Rating', escRfq(s.rating)) : '') +

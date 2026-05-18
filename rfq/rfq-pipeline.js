@@ -42,6 +42,14 @@ const {
   countByPlatform,
   quotaShortfallWarnings
 } = require('../lib/rfq-platform-quota');
+const {
+  sendWhatsAppMessage,
+  whatsappReady,
+  webEnabled,
+  configHelp: whatsappConfigHelp,
+  buildWaMeSendPlan
+} = require('../lib/whatsapp-send');
+const { resolveSupplierWhatsApp } = require('../lib/whatsapp-contact');
 
 /** Fast RFQ by default — set RFQ_FULL=1 to enable slow Gemini discovery + email hunts. */
 function rfqFastMode() {
@@ -288,6 +296,9 @@ async function searchSuppliersFromWeb(intent) {
       emailsFound: [],
       phone: null,
       phonesFound: [],
+      whatsapp: null,
+      whatsappDisplay: null,
+      whatsappsFound: [],
       moq: null,
       priceHint: null,
       rating: null,
@@ -370,6 +381,7 @@ function scoreSuppliersHeuristic(suppliers, intent) {
     let score = 20;
     if (s.email) score += 45;
     if (s.phone) score += 10;
+    if (s.whatsapp) score += 15;
     if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 15;
     if (s.company && !/^\d{4,}$/.test(String(s.company))) score += 8;
     const blob = `${s.name} ${s.snippet} ${s.url}`.toLowerCase();
@@ -435,6 +447,114 @@ ${getSmtpConfig().from}
 `;
 
   return { subject, body };
+}
+
+function wantsWhatsAppChannel(userMessage) {
+  return /\b(whatsapp|whats\s*app|what'?s\s*app|wa\.me)\b/i.test(String(userMessage || ''));
+}
+
+function wantsEmailChannel(userMessage) {
+  const t = String(userMessage || '');
+  if (wantsWhatsAppChannel(t) && !/\b(e-?mail|smtp|inbox)\b/i.test(t)) return false;
+  return /\b(e-?mail|smtp)\b/i.test(t) || !wantsWhatsAppChannel(t);
+}
+
+function buildRfqWhatsAppMessage(intent, supplier) {
+  const qty =
+    intent.quantity != null
+      ? `${intent.quantity} ${intent.quantityUnit || 'units'}`
+      : 'TBC';
+  const budgetParts = [];
+  if (intent.budgetUsd != null) budgetParts.push(`USD ${intent.budgetUsd}`);
+  if (intent.budgetInr != null) budgetParts.push(`INR ${intent.budgetInr}`);
+  const budget = budgetParts.length ? budgetParts.join(' / ') : 'please quote';
+
+  const name = supplier.company || supplier.name || 'Supplier';
+  return (
+    `Hello ${name},\n\n` +
+    `We are sourcing *${intent.product}*${intent.brand ? ` (${intent.brand})` : ''}.\n\n` +
+    `• Quantity: ${qty}\n` +
+    `• Target budget: ${budget}\n` +
+    `• Regions: ${(intent.regions || []).join(', ') || 'India, China'}\n\n` +
+    `Please share unit price, MOQ, lead time, and payment terms.\n` +
+    `${intent.notes ? `Notes: ${intent.notes}\n` : ''}` +
+    `\nRef: ${supplier.url || 'B2B listing'}\n\n` +
+    `— JARVIS RFQ`
+  ).slice(0, 3800);
+}
+
+async function sendRfqViaWhatsApp(suppliers, intent) {
+  for (const s of suppliers) resolveSupplierWhatsApp(s);
+
+  if (!whatsappReady() && !webEnabled()) {
+    const plan = buildWaMeSendPlan(suppliers, (s) => buildRfqWhatsAppMessage(intent, s));
+    return {
+      sent: 0,
+      failed: plan.failed,
+      results: plan.results,
+      wameLinks: plan.wameLinks,
+      manual: true,
+      note: 'FREE mode: open each link and tap Send in WhatsApp (no Twilio needed)'
+    };
+  }
+
+  if (webEnabled() && !whatsappReady()) {
+    const plan = buildWaMeSendPlan(suppliers, (s) => buildRfqWhatsAppMessage(intent, s));
+    return {
+      sent: 0,
+      failed: plan.failed,
+      results: plan.results,
+      wameLinks: plan.wameLinks,
+      manual: true,
+      note:
+        `Link WhatsApp first at ${require('../lib/whatsapp-send').getPublicBaseUrl()}/whatsapp — or use the wa.me links below (tap Send on each)`
+    };
+  }
+
+  const results = [];
+  for (const s of suppliers) {
+    const wa = s.whatsapp;
+    if (!wa) {
+      results.push({
+        supplierId: s.id,
+        name: s.name,
+        whatsapp: null,
+        ok: false,
+        error: 'No WhatsApp number on profile'
+      });
+      continue;
+    }
+    const body = buildRfqWhatsAppMessage(intent, s);
+    try {
+      const info = await sendWhatsAppMessage(wa, body);
+      results.push({
+        supplierId: s.id,
+        name: s.name,
+        whatsapp: s.whatsappDisplay || wa,
+        ok: true,
+        provider: info.provider,
+        messageId: info.sid || info.id
+      });
+      s.whatsappRfqSentAt = new Date().toISOString();
+      await new Promise((r) => setTimeout(r, 1200));
+    } catch (e) {
+      const url = require('../lib/whatsapp-send').buildWaMeUrl(wa, body);
+      results.push({
+        supplierId: s.id,
+        name: s.name,
+        whatsapp: s.whatsappDisplay || wa,
+        ok: false,
+        error: e.message,
+        url
+      });
+    }
+  }
+
+  return {
+    sent: results.filter((r) => r.ok).length,
+    failed: results.filter((r) => !r.ok).length,
+    results
+  };
 }
 
 async function sendRfqViaSmtp(suppliers, intent) {
@@ -520,9 +640,13 @@ function isRfqIntent(text) {
     /\b(indiamart|alibaba|made.in.china)\b/i.test(t) ||
     /\b(looking for|find|search for|need)\b/i.test(t);
 
+  const wantsWa =
+    /\b(whatsapp|whats\s*app|send.*quotation|quotation.*whatsapp)\b/i.test(t);
+
   if (hasProduct && (hasQty || hasBudget)) return true;
   if (hasSourcing && hasProduct) return true;
   if (hasSourcing && (hasQty || hasBudget)) return true;
+  if (wantsWa && hasProduct) return true;
 
   return (
     /\b(looking for|find|search for).{0,40}\b(distribut(or|ion)|seller|supplier|manufacturer|wholesale)\b/i.test(t) ||
@@ -544,6 +668,9 @@ function formatSupplierDetailBlock(s, rank, opts = {}) {
   const em = s.email && isValidBusinessEmail(s.email) ? s.email : '—';
   lines.push(`   Email: ${em}${s.emailSource ? ` (${s.emailSource})` : ''}`);
   if (s.phone) lines.push(`   Phone: ${s.phone}`);
+  if (s.whatsappDisplay || s.whatsapp) {
+    lines.push(`   WhatsApp: ${s.whatsappDisplay || s.whatsapp}`);
+  }
   if (s.moq) lines.push(`   MOQ: ${s.moq}`);
   if (s.priceHint) lines.push(`   Price: ${s.priceHint}`);
   if (s.rating) lines.push(`   Rating: ${s.rating}`);
@@ -576,12 +703,32 @@ function formatRfqSummary(campaign, sendResult) {
     `RFQ top 5 (mixed): IndiaMART (${top5Counts.indiamart}/${q5.indiamart}), Alibaba (${top5Counts.alibaba}/${q5.alibaba}), Made-in-China (${top5Counts['made-in-china']}/${q5['made-in-china']})${provider}`
   );
   lines.push(
-    `Top 10: IndiaMART (${platCounts.indiamart}/${quotas.indiamart}), Alibaba (${platCounts.alibaba}/${quotas.alibaba}), Made-in-China (${platCounts['made-in-china']}/${quotas['made-in-china']}) · ${campaign.counts?.discovered || 0} discovered · ${campaign.counts?.withEmail || 0} with email`
+    `Top 10: IndiaMART (${platCounts.indiamart}/${quotas.indiamart}), Alibaba (${platCounts.alibaba}/${quotas.alibaba}), Made-in-China (${platCounts['made-in-china']}/${quotas['made-in-china']}) · ${campaign.counts?.discovered || 0} discovered · ${campaign.counts?.withEmail || 0} with email · ${campaign.counts?.withWhatsApp || 0} with WhatsApp`
   );
+
+  const waResult = campaign.whatsappSendResult;
+  if (waResult) {
+    if (waResult.manual && waResult.wameLinks?.length) {
+      lines.push(
+        `RFQ WhatsApp (FREE): ${waResult.wameLinks.length} chat links ready — open each link and tap Send:`
+      );
+      waResult.wameLinks.forEach((l, i) => {
+        lines.push(`  ${i + 1}. ${l.name}: ${l.url}`);
+      });
+    } else {
+      lines.push(`RFQ WhatsApp sent: ${waResult.sent} · Failed: ${waResult.failed}`);
+    }
+    if (waResult.note) lines.push(waResult.note);
+  } else if (campaign.channel === 'whatsapp' && !whatsappReady() && !webEnabled()) {
+    const { isOnRender, configHelp } = require('../lib/whatsapp-send');
+    lines.push(isOnRender() ? configHelp() : 'RFQ WhatsApp — add WHATSAPP_WEB=1 (local) or Twilio (Render).');
+  } else if (campaign.warnings?.some((w) => /no whatsapp/i.test(w))) {
+    lines.push('RFQ not sent on WhatsApp — no supplier numbers found on listing pages.');
+  }
 
   if (sendResult) {
     lines.push(`RFQ emails sent: ${sendResult.sent} · Failed: ${sendResult.failed}`);
-  } else if (!smtpReady()) {
+  } else if (campaign.channel === 'email' && !smtpReady()) {
     lines.push('RFQ send skipped — set RFQ_SMTP_PASS on Render to email suppliers.');
   } else if (campaign.warnings?.some((w) => /no emails/i.test(w))) {
     lines.push('RFQ not emailed — no supplier emails found on listing pages.');
@@ -697,13 +844,18 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
     counts: {
       discovered: suppliers.length,
       withEmail: suppliers.filter((s) => s.email).length,
+      withWhatsApp: suppliers.filter((s) => {
+        resolveSupplierWhatsApp(s);
+        return !!s.whatsapp;
+      }).length,
       top10: top10.length,
       top5: top5.length
     },
     top10,
     top5,
     allSuppliers: suppliers,
-    emailsSent: false
+    emailsSent: false,
+    whatsappSent: false
   };
 
   saveCampaign(campaign);
@@ -716,16 +868,36 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
 async function runRfqPipelineAuto(userMessage, callGeminiJson) {
   const campaign = await runRfqPipeline(userMessage, callGeminiJson);
   let sendResult = null;
+  let whatsappSendResult = null;
+  const useWhatsApp = wantsWhatsAppChannel(userMessage);
+  const useEmail = wantsEmailChannel(userMessage);
+  campaign.channel = useWhatsApp && !useEmail ? 'whatsapp' : useEmail && !useWhatsApp ? 'email' : 'both';
 
-  if (smtpReady()) {
-    const targets = campaign.top5 || [];
+  const targets = campaign.top5 || [];
+  for (const s of targets) resolveSupplierWhatsApp(s);
+
+  if (useWhatsApp) {
+    const withWa = targets.filter((s) => s.whatsapp);
+    if (withWa.length) {
+      whatsappSendResult = await sendRfqViaWhatsApp(targets, campaign.intent);
+      campaign.whatsappSent = !whatsappSendResult.manual;
+      campaign.whatsappSendResult = whatsappSendResult;
+      updateCampaign(campaign);
+    } else {
+      campaign.warnings = campaign.warnings || [];
+      campaign.warnings.push('No WhatsApp numbers found on top-5 pages — RFQ not sent via WhatsApp.');
+      updateCampaign(campaign);
+    }
+  }
+
+  if (useEmail && smtpReady()) {
     const withEmail = targets.filter((s) => s.email);
     if (withEmail.length) {
       sendResult = await sendRfqViaSmtp(targets, campaign.intent);
       campaign.emailsSent = true;
       campaign.sendResult = sendResult;
       updateCampaign(campaign);
-    } else {
+    } else if (!useWhatsApp) {
       campaign.warnings = campaign.warnings || [];
       campaign.warnings.push('No emails found on top-5 pages — RFQ not sent.');
       updateCampaign(campaign);
@@ -733,7 +905,7 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson) {
   }
 
   const summary = formatRfqSummary(campaign, sendResult);
-  return { campaign, sendResult, summary };
+  return { campaign, sendResult, whatsappSendResult, summary };
 }
 
 function getGeminiApiKeyFromEnv() {
@@ -751,6 +923,10 @@ module.exports = {
   runRfqPipeline,
   runRfqPipelineAuto,
   sendRfqViaSmtp,
+  sendRfqViaWhatsApp,
+  wantsWhatsAppChannel,
+  wantsEmailChannel,
+  whatsappReady,
   readDb,
   writeDb,
   updateCampaign,

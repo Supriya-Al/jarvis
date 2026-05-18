@@ -7,6 +7,9 @@ const {
   runRfqPipeline,
   runRfqPipelineAuto,
   sendRfqViaSmtp,
+  sendRfqViaWhatsApp,
+  whatsappReady,
+  wantsWhatsAppChannel,
   readDb,
   updateCampaign,
   getCampaign
@@ -45,7 +48,10 @@ function registerRfqRoutes(app, { callGemini }) {
       smtpUser: smtp.user ? smtp.user.replace(/(.{2}).+(@.+)/, '$1***$2') : null,
       searchConfigured: require('../lib/search-env').getGoogleSearchConfig().configured,
       geminiConfigured: !!(process.env.GEMINI_API_KEY || '').trim(),
-      searchNote: 'Custom Search API optional — RFQ uses Gemini web search or DuckDuckGo if CSE fails'
+      whatsappConfigured: whatsappReady(),
+      searchNote: 'Custom Search API optional — RFQ uses Gemini web search or DuckDuckGo if CSE fails',
+      whatsappNote:
+        'For auto WhatsApp RFQ: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM=whatsapp:+1…'
     });
   });
 
@@ -93,6 +99,7 @@ function registerRfqRoutes(app, { callGemini }) {
           top10: r.campaign.top10,
           counts: r.campaign.counts,
           sendResult: r.sendResult,
+          whatsappSendResult: r.whatsappSendResult,
           warnings: r.campaign.warnings
         }
       });
@@ -121,6 +128,7 @@ function registerRfqRoutes(app, { callGemini }) {
         top10: result.campaign.top10,
         top5: result.campaign.top5,
         sendResult: result.sendResult,
+        whatsappSendResult: result.whatsappSendResult,
         warnings: result.campaign.warnings
       });
     } catch (e) {
@@ -149,6 +157,26 @@ function registerRfqRoutes(app, { callGemini }) {
       });
     } catch (e) {
       console.error('[RFQ] run error:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/api/rfq/send-whatsapp', async (req, res) => {
+    try {
+      const { campaignId, useTop5 } = req.body || {};
+      const campaign = getCampaign(campaignId);
+      if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
+      if (!whatsappReady()) {
+        return res.status(400).json({ error: 'WhatsApp not configured (Twilio env vars)' });
+      }
+      const targets = useTop5 !== false ? campaign.top5 : campaign.top10;
+      const sendResult = await sendRfqViaWhatsApp(targets, campaign.intent);
+      campaign.whatsappSent = true;
+      campaign.whatsappSendResult = sendResult;
+      updateCampaign(campaign);
+      res.json({ ok: true, ...sendResult, campaignId });
+    } catch (e) {
+      console.error('[RFQ] send-whatsapp error:', e.message);
       res.status(500).json({ error: e.message });
     }
   });

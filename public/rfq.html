@@ -56,7 +56,8 @@
       <textarea id="rfq-input" placeholder="Example: I am looking for water bottle distributors and sellers. My brand Aquanity, 50 units, budget in dollars and INR both."></textarea>
       <div class="row">
         <button type="button" id="btn-run">1. RUN PIPELINE (search → filter → top 10 → top 5)</button>
-        <button type="button" class="secondary" id="btn-send" disabled>2. SEND RFQ EMAILS (top 5 with email)</button>
+        <button type="button" class="secondary" id="btn-send" disabled>2. SEND RFQ EMAILS (top 5)</button>
+        <button type="button" class="secondary" id="btn-send-wa" disabled>3. SEND RFQ ON WHATSAPP (top 5)</button>
       </div>
       <p class="status" id="run-status"></p>
     </div>
@@ -68,12 +69,12 @@
 
     <div class="card" id="top10-card" style="display:none">
       <strong>Top 10 suppliers</strong>
-      <table><thead><tr><th>Score</th><th>Platform</th><th>Name</th><th>Email</th><th>Link</th></tr></thead><tbody id="top10-body"></tbody></table>
+      <table><thead><tr><th>Score</th><th>Platform</th><th>Name</th><th>Email</th><th>WhatsApp</th><th>Link</th></tr></thead><tbody id="top10-body"></tbody></table>
     </div>
 
     <div class="card" id="top5-card" style="display:none">
       <strong>Top 5 (RFQ will be sent to these if email found)</strong>
-      <table><thead><tr><th>Score</th><th>Platform</th><th>Name</th><th>Email</th></tr></thead><tbody id="top5-body"></tbody></table>
+      <table><thead><tr><th>Score</th><th>Platform</th><th>Name</th><th>Email</th><th>WhatsApp</th></tr></thead><tbody id="top5-body"></tbody></table>
     </div>
 
     <div class="card">
@@ -103,6 +104,7 @@
           <td>${esc(s.platformName || s.platform)}</td>
           <td>${esc(s.name)}</td>
           <td>${s.email ? esc(s.email) : '<span style="color:#ff6b6b">not found</span>'}</td>
+          <td>${s.whatsappDisplay || s.whatsapp ? esc(s.whatsappDisplay || s.whatsapp) : '<span style="color:#ff6b6b">not found</span>'}</td>
           ${bodyId === 'top10-body' ? `<td><a href="${esc(s.url)}" target="_blank" rel="noopener">open</a></td>` : ''}
         </tr>`
       ).join('');
@@ -115,7 +117,8 @@
       el.innerHTML = [
         d.geminiConfigured ? '<span class="pill ok">Gemini</span>' : '<span class="pill bad">Gemini missing</span>',
         d.searchConfigured ? '<span class="pill ok">Google Search</span>' : '<span class="pill bad">Search API missing</span>',
-        d.smtpConfigured ? '<span class="pill ok">SMTP ' + esc(d.smtpUser) + '</span>' : '<span class="pill bad">SMTP not set</span>'
+        d.smtpConfigured ? '<span class="pill ok">SMTP ' + esc(d.smtpUser) + '</span>' : '<span class="pill bad">SMTP not set</span>',
+        d.whatsappConfigured ? '<span class="pill ok">WhatsApp (Twilio)</span>' : '<span class="pill bad">WhatsApp not set</span>'
       ].join(' ');
     }
 
@@ -143,9 +146,11 @@
         renderTable('top10-body', d.top10 || []);
         renderTable('top5-body', d.top5 || []);
         const withEmail = (d.top5 || []).filter((s) => s.email).length;
-        st.textContent = `Done. Discovered ${d.counts?.discovered || 0}, emails found: ${d.counts?.withEmail || 0}. Top 5 with email: ${withEmail}.`;
+        const withWa = (d.top5 || []).filter((s) => s.whatsapp || s.whatsappDisplay).length;
+        st.textContent = `Done. Discovered ${d.counts?.discovered || 0}, emails: ${d.counts?.withEmail || 0}, WhatsApp: ${d.counts?.withWhatsApp || 0}. Top 5 — email: ${withEmail}, WhatsApp: ${withWa}.`;
         if ((d.warnings || []).length) log('Warnings: ' + d.warnings.join('; '));
         document.getElementById('btn-send').disabled = withEmail === 0;
+        document.getElementById('btn-send-wa').disabled = withWa === 0;
         log('Campaign ' + campaignId + ' ready');
       } catch (e) {
         st.textContent = 'Error: ' + e.message;
@@ -182,6 +187,33 @@
 
     const params = new URLSearchParams(location.search);
     if (params.get('q')) document.getElementById('rfq-input').value = params.get('q');
+    document.getElementById('btn-send-wa').addEventListener('click', async () => {
+      if (!campaignId) return;
+      if (!confirm('Send RFQ quotation messages on WhatsApp to top-5 suppliers with numbers?')) return;
+      const btn = document.getElementById('btn-send-wa');
+      btn.disabled = true;
+      log('Sending RFQ via WhatsApp…');
+      try {
+        const r = await fetch('/api/rfq/send-whatsapp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ campaignId, useTop5: true })
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || 'WhatsApp send failed');
+        log(`WhatsApp sent: ${d.sent}, failed: ${d.failed}`);
+        (d.results || []).forEach((x) =>
+          log((x.ok ? 'OK' : 'FAIL') + ' ' + (x.whatsapp || '') + ' — ' + (x.error || x.messageId || ''))
+        );
+        document.getElementById('run-status').textContent = `WhatsApp RFQ sent: ${d.sent} ok, ${d.failed} failed.`;
+      } catch (e) {
+        log('WhatsApp error: ' + e.message);
+        alert(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     loadStatus();
   </script>
 </body>

@@ -73,6 +73,35 @@ console.log(
     ? `CONFIGURED (${rfqSmtp})`
     : 'OFF — set RFQ_SMTP_USER + RFQ_SMTP_PASS (Gmail App Password)'
 );
+const {
+  whatsappReady: waReady,
+  webEnabled: waWeb,
+  getWhatsAppStatus,
+  startWhatsAppWebIfEnabled
+} = require('./lib/whatsapp-send');
+const { isOnRender, renderWaMeMode, getPublicBaseUrl } = require('./lib/whatsapp-send');
+if (process.env.RENDER) {
+  if (waReady()) {
+    console.log('RFQ WhatsApp (Render): Twilio configured — auto-send enabled');
+  } else {
+    console.log(
+      'RFQ WhatsApp (Render): wa.me link mode (FREE) — RFQ returns tap-to-send links on your phone'
+    );
+    console.log('   Optional auto-send: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM');
+  }
+} else if (waWeb()) {
+  console.log(`RFQ WhatsApp (FREE): WHATSAPP_WEB=1 — link at ${getPublicBaseUrl()}/whatsapp`);
+  startWhatsAppWebIfEnabled();
+} else if (waReady()) {
+  console.log('RFQ WhatsApp: Twilio configured');
+} else {
+  console.log(
+    'RFQ WhatsApp: OFF — LOCAL FREE: WHATSAPP_WEB=1 + /whatsapp | RENDER: Twilio or wa.me links'
+  );
+}
+if (renderWaMeMode()) {
+  console.log('   (WHATSAPP_WEB is disabled on Render — this is expected)');
+}
 console.log('RFQ UI: /rfq');
 {
   const { searchWebItemsWithPlatformFallback, getLastSearchProvider } = require('./lib/rfq-search');
@@ -1277,9 +1306,11 @@ app.post('/api/jarvis/chat', async (req, res) => {
       console.log('[jarvis/chat] RFQ auto pipeline (background job)');
       const { startRfqJob } = require('./rfq/rfq-jobs');
       const jobId = startRfqJob(message, () => runRfqPipelineAuto(message, null));
+      const viaWa = /\b(whatsapp|whats\s*app)\b/i.test(message);
       return res.json({
-        reply:
-          'Supplier sourcing started, sir. Searching Alibaba, Made-in-China, and IndiaMART — extracting emails. This takes about 30–90 seconds.',
+        reply: viaWa
+          ? 'Supplier sourcing started, sir. Finding suppliers and WhatsApp numbers — quotation messages will be sent automatically when ready (30–90 seconds).'
+          : 'Supplier sourcing started, sir. Searching Alibaba, Made-in-China, and IndiaMART — extracting emails. This takes about 30–90 seconds.',
         rfqJobId: jobId,
         language: replyLang
       });
@@ -1674,6 +1705,19 @@ setInterval(() => {
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+app.get('/whatsapp', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'whatsapp.html'));
+});
+
+app.get('/api/whatsapp/status', (req, res) => {
+  const st = getWhatsAppStatus();
+  const mod = require('./lib/whatsapp-send');
+  res.json({
+    ...st,
+    qrDataUrl: mod.lastQrDataUrl || null
+  });
 });
 
 // ─────────────────────────────────────────────
