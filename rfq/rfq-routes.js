@@ -54,12 +54,14 @@ function registerRfqRoutes(app, { callGemini }) {
       whatsappConfigured: whatsappReady(),
       whatsappFreeWaMe: require('../lib/whatsapp-send').freeWaMeAvailable(),
       whatsappMode: require('../lib/whatsapp-send').getWhatsAppMode(),
+      whatsappSafetyMode: require('../lib/whatsapp-safety').whatsappSafetyMode(),
+      whatsappTryPhone: require('../lib/whatsapp-safety').phoneFallbackEnabled(),
       rfqMode: mode,
       rfqFullMode: mode === 'full',
       searchNote:
         'RFQ search: SerpAPI Google (SERPAPI_KEY) → Gemini → DuckDuckGo. Google CSE optional.',
       whatsappNote:
-        'For auto WhatsApp RFQ: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM=whatsapp:+1…'
+        'Render default: verified WhatsApp links only. RFQ_WHATSAPP_TRY_PHONE=1 allows call numbers (verify manually). Twilio optional for auto-send.'
     });
   });
 

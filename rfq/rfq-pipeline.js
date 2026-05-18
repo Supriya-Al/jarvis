@@ -55,7 +55,12 @@ const {
   configHelp: whatsappConfigHelp,
   buildWaMeSendPlan
 } = require('../lib/whatsapp-send');
-const { resolveSupplierWhatsApp, hasWhatsAppForRfq } = require('../lib/whatsapp-contact');
+const {
+  resolveSupplierWhatsApp,
+  hasWhatsAppForRfq,
+  phoneFallbackEnabled,
+  whatsappSafetyMode
+} = require('../lib/whatsapp-contact');
 const { rfqFastMode } = require('../lib/rfq-mode');
 
 const PLATFORMS = [
@@ -566,8 +571,11 @@ async function sendRfqViaWhatsApp(suppliers, intent) {
       wameLinks: plan.wameLinks,
       manual: true,
       mode: 'wame',
+      safetyMode: whatsappSafetyMode(),
       note: renderWaMeMode()
-        ? 'FREE on Render: open each link on your phone → WhatsApp opens with the quotation → tap Send (no Twilio).'
+        ? phoneFallbackEnabled()
+          ? 'FREE on Render: verify each number (listing / Truecaller) before Send — try-links use call numbers.'
+          : 'FREE on Render: verified WhatsApp links only — open listing to double-check, then tap Send.'
         : 'FREE mode: open each wa.me link and tap Send in WhatsApp (no Twilio needed).'
     };
   }
@@ -768,10 +776,13 @@ function formatRfqSummary(campaign, sendResult) {
   if (waResult) {
     if (waResult.manual && waResult.wameLinks?.length) {
       const tryOnly = waResult.wameLinks.filter((l) => l.unverified).length;
+      const verifiedN = waResult.wameLinks.length - tryOnly;
       lines.push(
-        tryOnly === waResult.wameLinks.length
-          ? `RFQ WhatsApp (TRY): ${waResult.wameLinks.length} link(s) from call numbers — open on phone; tap Send if registered:`
-          : `RFQ WhatsApp (FREE): ${waResult.wameLinks.length} chat link(s) — open each and tap Send:`
+        tryOnly && verifiedN
+          ? `RFQ WhatsApp: ${verifiedN} verified + ${tryOnly} try — check listing before Send:`
+          : tryOnly
+            ? `RFQ WhatsApp (TRY): ${waResult.wameLinks.length} link(s) — verify on IndiaMART / Truecaller before Send:`
+            : `RFQ WhatsApp (verified): ${waResult.wameLinks.length} link(s) — confirm company on listing, then tap Send:`
       );
       waResult.wameLinks.forEach((l, i) => {
         const tag = l.unverified ? ' [try]' : '';
@@ -932,6 +943,8 @@ async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
     top10,
     top5,
     allSuppliers: suppliers,
+    whatsappSafetyMode: whatsappSafetyMode(),
+    whatsappTryPhone: phoneFallbackEnabled(),
     emailsSent: false,
     whatsappSent: false
   };
@@ -972,8 +985,15 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
         const tryN = (whatsappSendResult.wameLinks || []).filter((l) => l.unverified).length;
         campaign.warnings.push(
           tryN
-            ? `WhatsApp: ${whatsappSendResult.linkCount} try-link(s) from call numbers — tap Send on phone; some may show "not on WhatsApp".`
-            : `WhatsApp (free): ${whatsappSendResult.linkCount} tap-to-send link(s) ready — open each on your phone and tap Send.`
+            ? `WhatsApp: ${whatsappSendResult.linkCount} try-link(s) — verify on IndiaMART / Truecaller before Send.`
+            : `WhatsApp: ${whatsappSendResult.linkCount} verified link(s) — confirm company on listing, then tap Send.`
+        );
+      } else if (useWhatsApp && waCount === 0) {
+        campaign.warnings = campaign.warnings || [];
+        campaign.warnings.push(
+          phoneFallbackEnabled()
+            ? 'No WhatsApp numbers found on top suppliers.'
+            : 'No verified WhatsApp on listings (safe mode). Optional: RFQ_WHATSAPP_TRY_PHONE=1 on Render — then verify each number before Send.'
         );
       }
       updateCampaign(campaign);
