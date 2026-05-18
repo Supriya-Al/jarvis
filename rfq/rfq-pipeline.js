@@ -33,6 +33,7 @@ const {
   isValidBusinessEmail,
   sanitizeAllSupplierContacts
 } = require('../lib/company-enrich');
+const { applySnippetEmailsToSupplier, serpApiEnrichMissingEmails } = require('../lib/serpapi-email');
 const {
   geminiDiscoverSuppliersWithContacts,
   geminiDiscoverSuppliersBalanced,
@@ -216,7 +217,10 @@ function parseIntentFallback(userMessage) {
   const t = String(userMessage || '');
   const qtyM =
     t.match(/\bquantity\s+(?:is\s+)?(\d+)/i) ||
-    t.match(/\b(\d+)\s*(?:units?|pieces?|pcs|bottles?)\b/i);
+    t.match(/\b(\d+)\s*(?:units?|pieces?|pcs|bottles?)\b/i) ||
+    t.match(/\b(\d+)\s+and\s+budget\b/i) ||
+    t.match(/(?:water\s*)?bottles?\s+(\d+)\b/i) ||
+    t.match(/\b(\d+)\s+and\s+budget\s+is\b/i);
   const budgetM =
     t.match(/\bbudget\s+(?:is\s+)?\$?\s*(\d+)/i) ||
     t.match(/\b(\d+)\s*dollars?\b/i);
@@ -261,12 +265,12 @@ Parse typos (e.g. aquanity -> quantity context, bidget -> budget).`;
       new Promise((_, reject) => setTimeout(() => reject(new Error('intent timeout')), 18000))
     ]);
     return {
-      product: data.product || 'water bottles',
-      brand: data.brand || null,
-      quantity: data.quantity ?? null,
-      quantityUnit: data.quantityUnit || 'units',
-      budgetUsd: data.budgetUsd ?? null,
-      budgetInr: data.budgetInr ?? null,
+      product: data.product || fb.product || 'water bottles',
+      brand: data.brand || fb.brand || null,
+      quantity: data.quantity ?? fb.quantity ?? null,
+      quantityUnit: data.quantityUnit || fb.quantityUnit || 'units',
+      budgetUsd: data.budgetUsd ?? fb.budgetUsd ?? null,
+      budgetInr: data.budgetInr ?? fb.budgetInr ?? null,
       regions: Array.isArray(data.regions) && data.regions.length ? data.regions : ['India', 'China'],
       notes: data.notes || '',
       rawMessage: userMessage
@@ -358,7 +362,7 @@ async function searchSuppliersFromWeb(intent) {
       name = humanizeSlug(slug) || (slug ? `Supplier (${slug})` : 'Supplier');
     }
     if (isJunkSupplierTitle(name)) continue;
-    suppliers.push({
+    const row = {
       id: `${plat.id}-${suppliers.length}-${Date.now()}`,
       platform: plat.id,
       platformName: plat.name,
@@ -382,7 +386,18 @@ async function searchSuppliersFromWeb(intent) {
       trustScore: null,
       filtered: false,
       filterReason: null
-    });
+    };
+    if (it.emailsInSnippet?.length) {
+      const em = it.emailsInSnippet.find(isValidBusinessEmail);
+      if (em) {
+        row.email = em;
+        row.emailsFound = [...it.emailsInSnippet];
+        row.emailSource = 'serpapi-snippet';
+      }
+    } else {
+      applySnippetEmailsToSupplier(row, it.snippet);
+    }
+    suppliers.push(row);
   }
   const relevant = suppliers.filter((s) => isRelevantSupplier(s, intent));
   relevant.sort((a, b) => supplierSortRank(b, intent) - supplierSortRank(a, intent));
@@ -437,11 +452,26 @@ async function searchSuppliers(intent) {
   return suppliers;
 }
 
-async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10) {
+async function enrichSupplierDetails(suppliers, callGeminiJson, limit = 10, intent = null) {
   const profileLimit = rfqFastMode() ? 12 : limit;
+  const rfqIntent = intent || { product: 'water bottles', regions: ['India', 'China'] };
   await enrichSuppliersFromProfiles(suppliers, profileLimit);
+  const beforeSerpEmail = suppliers.filter((s) => s.email).length;
+  await serpApiEnrichMissingEmails(suppliers, rfqIntent, {
+    maxHunts: rfqFastMode() ? 4 : 8
+  });
+  const afterSerpEmail = suppliers.filter((s) => s.email).length;
+  if (afterSerpEmail > beforeSerpEmail) {
+    console.log(
+      `[RFQ] serpapi emails | +${afterSerpEmail - beforeSerpEmail} (total ${afterSerpEmail} with email)`
+    );
+  }
   if (getGeminiApiKeyFromEnv()) {
     await geminiEnrichWeakSuppliers(suppliers, rfqFastMode() ? 8 : 10);
+  }
+  if (callGeminiJson) {
+    const { geminiFindMissingEmails } = require('../lib/company-enrich');
+    await geminiFindMissingEmails(suppliers, callGeminiJson);
   }
   if (rfqFastMode()) return suppliers;
   const withEmail = suppliers.filter((s) => s.email).length;
@@ -865,7 +895,7 @@ async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
     console.log('[RFQ] search provider:', searchProvider, '| suppliers:', suppliers.length);
   }
 
-  suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 15);
+  suppliers = await enrichSupplierDetails(suppliers, callGeminiJson, 15, intent);
   sanitizeAllSupplierContacts(suppliers);
   suppliers = await aiFilterAndScore(suppliers, intent, callGeminiJson);
   sanitizeAllSupplierContacts(suppliers);
