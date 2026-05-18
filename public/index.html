@@ -487,6 +487,25 @@ header{
 }
 #vo-debug-log.show{display:block;}
 .vo-email-send textarea.vo-confirm-edit{min-height:72px;resize:vertical;}
+.vo-email-send.show{z-index:10080;position:relative;pointer-events:auto;}
+.vo-email-send .vo-btn{pointer-events:auto;touch-action:manipulation;cursor:pointer;}
+
+/* JARVIS Android app — top native mic only; fix overlap */
+body.jarvis-app #voice-mode-btn,
+body.jarvis-app #voice-inp-btn,
+body.jarvis-app .voice-section,
+body.jarvis-app #vo-mic-btn,
+body.jarvis-app #vo-orb,
+body.jarvis-app .vo-orb-wrap,
+body.jarvis-app .vo-wave,
+body.jarvis-app .vo-footer .vo-controls{display:none!important;}
+body.jarvis-app .vo-hint-main{display:none!important;}
+body.jarvis-app .main{min-height:0;}
+body.jarvis-app .content{overflow-y:auto;-webkit-overflow-scrolling:touch;}
+body.jarvis-app .chat-msgs{max-height:none;padding-bottom:16px;}
+body.jarvis-app #voice-overlay{padding-top:0;}
+body.jarvis-app .vo-scroll{padding-bottom:24px;}
+body.jarvis-app .vo-email-send.show{margin-bottom:20px;}
 
 /* HTTPS WARNING BANNER */
 #https-warning{
@@ -958,8 +977,14 @@ function openGoogleAuth() {
   window.location.href = IS_JARVIS_APP ? '/auth/google?mobile=1' : '/auth/google';
 }
 
-// ── AUTH CHECK ──
+// ── AUTH CHECK (debounced — no flicker during email send) ──
+let _authUiOnline = false;
+let _authCheckTimer = null;
+let _gmailProbeFails = 0;
+
 function setGoogleOffline() {
+  if (_authUiOnline === false) return;
+  _authUiOnline = false;
   document.getElementById('auth-banner').classList.remove('hidden');
   document.getElementById('led-gmail').className = 'led a';
   document.getElementById('led-cal').className = 'led a';
@@ -967,55 +992,85 @@ function setGoogleOffline() {
   document.getElementById('mod-cal-badge').textContent = 'OFFLINE';
 }
 
-async function checkAuth() {
+function setGoogleOnline() {
+  if (_authUiOnline === true) return;
+  _authUiOnline = true;
+  document.getElementById('auth-banner').classList.add('hidden');
+  document.getElementById('led-gmail').className = 'led g';
+  document.getElementById('led-cal').className = 'led g';
+  document.getElementById('mod-gmail-badge').textContent = 'ONLINE';
+  document.getElementById('mod-cal-badge').textContent = 'ONLINE';
+}
+
+function isEmailPanelOpen() {
+  return !!document.getElementById('vo-email-send')?.classList.contains('show');
+}
+
+async function checkAuth(opts = {}) {
+  const silent = !!opts.silent;
+  const skipGmailProbe = !!opts.skipGmailProbe;
+  if (isEmailPanelOpen() && !opts.force) return;
+
   try {
     const r = await fetch('/auth/status');
     const d = await r.json();
     if (d.authed) {
-      document.getElementById('auth-banner').classList.add('hidden');
-      document.getElementById('led-gmail').className = 'led g';
-      document.getElementById('led-cal').className = 'led g';
-      document.getElementById('mod-gmail-badge').textContent = 'ONLINE';
-      document.getElementById('mod-cal-badge').textContent = 'ONLINE';
-      toast('All systems online, sir.', 'success');
-      try {
-        const er = await fetch('/api/gmail/inbox');
-        if (er.ok) {
-          const emails = await er.json();
-          cachedEmails = emails;
-          emailContext = emails.map(e => `FROM: ${e.from} | SUBJECT: ${e.subject} | UNREAD: ${e.unread} | ${e.snippet}`).join('\n');
-          document.getElementById('badge-gmail').textContent = emails.filter(e => e.unread).length || emails.length;
-        } else {
-          setGoogleOffline();
-          toast('Gmail session expired — please AUTHENTICATE again.', 'error');
+      const wasOffline = !_authUiOnline;
+      setGoogleOnline();
+      if (!silent && wasOffline) toast('All systems online, sir.', 'success');
+
+      if (!skipGmailProbe && !isEmailPanelOpen()) {
+        try {
+          const er = await fetch('/api/gmail/inbox');
+          if (er.ok) {
+            _gmailProbeFails = 0;
+            const emails = await er.json();
+            cachedEmails = emails;
+            emailContext = emails.map(e => `FROM: ${e.from} | SUBJECT: ${e.subject} | UNREAD: ${e.unread} | ${e.snippet}`).join('\n');
+            document.getElementById('badge-gmail').textContent = emails.filter(e => e.unread).length || emails.length;
+          } else if (er.status === 401) {
+            _gmailProbeFails++;
+            if (_gmailProbeFails >= 2 && !isEmailPanelOpen()) {
+              setGoogleOffline();
+              if (!silent) toast('Gmail session expired — please AUTHENTICATE again.', 'error');
+            }
+          }
+        } catch (e) {
+          /* transient network — keep banner as-is */
         }
-      } catch(e) {
-        setGoogleOffline();
+        try {
+          const cr = await fetch('/api/calendar/upcoming');
+          if (cr.ok) {
+            const events = await cr.json();
+            calContext = events.map(ev => `EVENT: ${ev.title} | TIME: ${new Date(ev.start).toLocaleTimeString()} | LOCATION: ${ev.location}`).join('\n');
+            document.getElementById('badge-cal').textContent = events.length;
+          }
+        } catch (e) {}
       }
-      try {
-        const cr = await fetch('/api/calendar/upcoming');
-        if (cr.ok) {
-          const events = await cr.json();
-          calContext = events.map(e => `EVENT: ${e.title} | TIME: ${new Date(e.start).toLocaleTimeString()} | LOCATION: ${e.location}`).join('\n');
-          document.getElementById('badge-cal').textContent = events.length;
-        }
-      } catch(e) {}
     } else {
+      _gmailProbeFails = 0;
       setGoogleOffline();
-      if (d.reason === 'no_token_file') {
-        toast('Google not linked yet — click AUTHENTICATE at the top.', 'error');
-      } else if (d.reason === 'expired_or_invalid') {
-        toast('Google session expired — click AUTHENTICATE again.', 'error');
+      if (!silent) {
+        if (d.reason === 'no_token' || d.reason === 'no_token_file') {
+          toast('Google not linked yet — click AUTHENTICATE at the top.', 'error');
+        } else if (d.reason === 'expired_or_invalid') {
+          toast('Google session expired — click AUTHENTICATE again.', 'error');
+        }
       }
     }
-  } catch(e) {
-    setGoogleOffline();
+  } catch (e) {
+    if (!silent && !isEmailPanelOpen()) setGoogleOffline();
   }
+}
+
+function scheduleCheckAuth(opts) {
+  clearTimeout(_authCheckTimer);
+  _authCheckTimer = setTimeout(() => { void checkAuth(opts); }, 400);
 }
 
 function handleNeedsGoogleAuth(d) {
   if (d && d.needsAuth) {
-    setGoogleOffline();
+    if (!isEmailPanelOpen()) scheduleCheckAuth({ silent: true });
     toast('Gmail not connected — click AUTHENTICATE at the top, then retry.', 'error');
   }
 }
@@ -1267,7 +1322,17 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   const emailOk = document.getElementById('vo-email-send-ok');
   const emailCancel = document.getElementById('vo-email-send-cancel');
-  if (emailOk) emailOk.addEventListener('click', () => { void executePendingEmailSend(); });
+  if (emailOk) {
+    emailOk.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void executePendingEmailSend();
+    }, { capture: true });
+    emailOk.addEventListener('touchend', (e) => {
+      e.preventDefault();
+      void executePendingEmailSend();
+    }, { passive: false });
+  }
   if (emailCancel) emailCancel.addEventListener('click', () => {
     hideEmailSendConfirm();
     setOrbState('idle');
@@ -1944,6 +2009,7 @@ async function showEmailSendConfirm(payload, opts = {}) {
   panel.classList.add('show');
   hideVoiceConfirm();
   setOrbState('idle');
+  try { panel.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
   return true;
 }
 
@@ -1988,7 +2054,12 @@ async function executePendingEmailSend() {
       toast('Email sent successfully, sir.', 'success');
     } else {
       const err = await sr.json().catch(() => ({}));
-      reply = `I encountered an issue transmitting your message, sir: ${err.error || sr.status}`;
+      if (err.needsAuth) {
+        handleNeedsGoogleAuth(err);
+        reply = err.error || 'Google authentication required, sir.';
+      } else {
+        reply = `I encountered an issue transmitting your message, sir: ${err.error || sr.status}`;
+      }
       if (el) el.querySelector('.msg-bub').textContent = '⚠️ ' + reply;
     }
     addVoiceLine('jarvis', reply);
@@ -3050,7 +3121,14 @@ async function loadUpcoming() {
 // ── INIT ──
 window.addEventListener('load', async () => {
   detectVoiceSupport();
-  await checkAuth();
+  scheduleCheckAuth({ silent: true });
+  if (IS_JARVIS_APP) {
+    document.body.classList.add('jarvis-app');
+    const vmb = document.getElementById('voice-mode-btn');
+    const vib = document.getElementById('voice-inp-btn');
+    if (vmb) vmb.style.display = 'none';
+    if (vib) vib.style.display = 'none';
+  }
 
   setTimeout(() => {
     const voiceNote = (!HAS_SR || (!IS_HTTPS && IS_MOBILE))
