@@ -146,6 +146,7 @@
       const el = document.getElementById('cfg-status');
       el.innerHTML = [
         d.geminiConfigured ? '<span class="pill ok">Gemini</span>' : '<span class="pill bad">Gemini missing</span>',
+        d.serpApiConfigured ? '<span class="pill ok">SerpAPI</span>' : '<span class="pill">SerpAPI not set</span>',
         d.rfqFullMode ? '<span class="pill ok">RFQ full discovery</span>' : '<span class="pill">RFQ fast mode</span>',
         d.searchConfigured ? '<span class="pill ok">Google CSE (optional)</span>' : '<span class="pill">No CSE (OK)</span>',
         d.smtpConfigured ? '<span class="pill ok">SMTP ' + esc(d.smtpUser) + '</span>' : '<span class="pill bad">SMTP not set</span>',

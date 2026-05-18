@@ -55,11 +55,16 @@ console.log('GOOGLE_TOKEN_JSON (Render):', (process.env.GOOGLE_TOKEN_JSON || '')
 console.log('RENDER:', process.env.RENDER ? 'yes — persist Google token via GOOGLE_TOKEN_JSON env' : 'no');
 console.log('JARVIS_TIMEZONE:', process.env.JARVIS_TIMEZONE || '(auto: Asia/Kolkata if host is UTC, else system TZ)');
 const searchCfgBoot = getGoogleSearchConfig();
+const serpCfgBoot = require('./lib/serpapi-search').getSerpApiConfig();
 console.log(
   'GOOGLE_SEARCH (optional CSE):',
   searchCfgBoot.configured
-    ? `SET (cx ${searchCfgBoot.cx.slice(0, 6)}…) — RFQ also uses Gemini search + DuckDuckGo fallback`
-    : 'not set — RFQ uses GEMINI_API_KEY web search + DuckDuckGo (no Custom Search API needed)'
+    ? `SET (cx ${searchCfgBoot.cx.slice(0, 6)}…) — RFQ also uses SerpAPI / Gemini / DuckDuckGo`
+    : 'not set — RFQ uses SERPAPI_KEY and/or GEMINI_API_KEY (no Custom Search API needed)'
+);
+console.log(
+  'SERPAPI (Google Search):',
+  serpCfgBoot.configured ? 'SET — RFQ supplier discovery' : 'not set — add SERPAPI_KEY on Render'
 );
 console.log('NOTE: If Google contact lookup fails, sign out and visit /auth/google again (contacts.other.readonly scope).');
 console.log(

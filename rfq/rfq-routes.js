@@ -49,6 +49,7 @@ function registerRfqRoutes(app, { callGemini }) {
       smtpConfigured: smtpReady(),
       smtpUser: smtp.user ? smtp.user.replace(/(.{2}).+(@.+)/, '$1***$2') : null,
       searchConfigured: require('../lib/search-env').getGoogleSearchConfig().configured,
+      serpApiConfigured: require('../lib/serpapi-search').getSerpApiConfig().configured,
       geminiConfigured: !!(process.env.GEMINI_API_KEY || '').trim(),
       whatsappConfigured: whatsappReady(),
       whatsappFreeWaMe: require('../lib/whatsapp-send').freeWaMeAvailable(),
@@ -56,7 +57,7 @@ function registerRfqRoutes(app, { callGemini }) {
       rfqMode: mode,
       rfqFullMode: mode === 'full',
       searchNote:
-        'Google Custom Search optional — RFQ uses Gemini web search + DuckDuckGo (set GEMINI_API_KEY on Render)',
+        'RFQ search: SerpAPI Google (SERPAPI_KEY) → Gemini → DuckDuckGo. Google CSE optional.',
       whatsappNote:
         'For auto WhatsApp RFQ: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM=whatsapp:+1…'
     });
@@ -88,7 +89,7 @@ function registerRfqRoutes(app, { callGemini }) {
       return res.json({
         ok: false,
         error: searchConfigHelp() || 'No results',
-        hint: 'Set GEMINI_API_KEY on Render — Custom Search API is optional'
+        hint: 'Set SERPAPI_KEY and/or GEMINI_API_KEY on Render — Custom Search API is optional'
       });
     }
     return res.json({
