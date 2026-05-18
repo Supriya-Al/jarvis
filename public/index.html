@@ -2407,7 +2407,7 @@ function rfqCardHtml(s, rank, isTop5, rfq) {
     row('Profile', url) +
     row('Email', escRfq(em && em.includes('@') ? em : '—') + (s.emailSource && em && em.includes('@') ? ' <span style="opacity:0.6">(' + escRfq(s.emailSource) + ')</span>' : '')) +
     (s.phone && /^\+?\d/.test(String(s.phone)) ? row('Phone', escRfq(s.phone)) : '') +
-    (s.whatsappDisplay || s.whatsapp
+    (s.whatsappVerified && (s.whatsappDisplay || s.whatsapp)
       ? row(
           'WhatsApp',
           escRfq(s.whatsappDisplay || s.whatsapp) +
@@ -2417,7 +2417,12 @@ function rfqCardHtml(s, rank, isTop5, rfq) {
                 '" target="_blank" rel="noopener">Send quotation (tap Send in WhatsApp)</a>'
               : '')
         )
-      : '') +
+      : s.phone
+        ? row(
+            'WhatsApp',
+            '<span style="opacity:0.75">Call number only — not verified on WhatsApp. Use Phone or IndiaMART Contact.</span>'
+          )
+        : '') +
     (s.moq ? row('MOQ', escRfq(s.moq)) : '') +
     (s.priceHint ? row('Price', escRfq(s.priceHint)) : '') +
     (s.rating ? row('Rating', escRfq(s.rating)) : '') +

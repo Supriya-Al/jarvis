@@ -117,7 +117,7 @@
           <td>${esc(s.platformName || s.platform)}</td>
           <td>${esc(s.name)}</td>
           <td>${s.email ? esc(s.email) : '<span style="color:#ff6b6b">not found</span>'}</td>
-          <td>${s.whatsappDisplay || s.whatsapp ? esc(s.whatsappDisplay || s.whatsapp) : '<span style="color:#ff6b6b">not found</span>'}</td>
+          <td>${s.whatsappVerified && (s.whatsappDisplay || s.whatsapp) ? esc(s.whatsappDisplay || s.whatsapp) + ' ✓' : s.phone ? '<span style="color:#ffb020">call only — may not be on WhatsApp</span>' : '<span style="color:#ff6b6b">not found</span>'}</td>
           ${bodyId === 'top10-body' ? `<td><a href="${esc(s.url)}" target="_blank" rel="noopener">open</a></td>` : ''}
         </tr>`
       ).join('');
@@ -185,7 +185,7 @@
         renderTable('top10-body', d.top10 || []);
         renderTable('top5-body', d.top5 || []);
         const withEmail = (d.top5 || []).filter((s) => s.email).length;
-        const withWa = (d.top5 || []).filter((s) => s.whatsapp || s.whatsappDisplay).length;
+        const withWa = (d.top5 || []).filter((s) => s.whatsappVerified && (s.whatsapp || s.whatsappDisplay)).length;
         st.textContent = `Done. Discovered ${d.counts?.discovered || 0}, emails: ${d.counts?.withEmail || 0}, WhatsApp: ${d.counts?.withWhatsApp || 0}. Top 5 — email: ${withEmail}, WhatsApp: ${withWa}.`;
         if ((d.warnings || []).length) log('Warnings: ' + d.warnings.join('; '));
         document.getElementById('btn-send').disabled = withEmail === 0;
