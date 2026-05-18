@@ -2089,7 +2089,12 @@ async function pollRfqJob(jobId, opts) {
           if (wa) tail += ', ' + wa + ' with WhatsApp';
           if (waSent) tail += '. ' + waSent + ' quotation messages sent on WhatsApp';
           else if (waLinks) {
-            tail += '. ' + waRes.linkCount + ' free WhatsApp links ready — tap each green Send button on screen';
+            const tryN = (waRes.wameLinks || []).filter((l) => l.unverified).length;
+            tail +=
+              '. ' +
+              waRes.linkCount +
+              (tryN ? ' try-WhatsApp links' : ' WhatsApp links') +
+              ' — tap green buttons on screen';
           }
           speakReply('Supplier sourcing complete. ' + tail + '. Scroll for details, sir.', replyLang);
         }
@@ -2367,6 +2372,10 @@ function escRfq(s) {
     .replace(/"/g, '&quot;');
 }
 
+function hasWhatsAppForRfqUi(s) {
+  return !!(s.whatsapp && (s.whatsappVerified || s.whatsappTryOnly));
+}
+
 function rfqWameUrlForSupplier(rfq, s) {
   const links = (rfq && rfq.whatsappSendResult && rfq.whatsappSendResult.wameLinks) || [];
   const hit = links.find((l) => l.supplierId === s.id || l.name === s.name || l.name === s.company);
@@ -2407,20 +2416,25 @@ function rfqCardHtml(s, rank, isTop5, rfq) {
     row('Profile', url) +
     row('Email', escRfq(em && em.includes('@') ? em : '—') + (s.emailSource && em && em.includes('@') ? ' <span style="opacity:0.6">(' + escRfq(s.emailSource) + ')</span>' : '')) +
     (s.phone && /^\+?\d/.test(String(s.phone)) ? row('Phone', escRfq(s.phone)) : '') +
-    (s.whatsappVerified && (s.whatsappDisplay || s.whatsapp)
+    (hasWhatsAppForRfqUi(s)
       ? row(
           'WhatsApp',
           escRfq(s.whatsappDisplay || s.whatsapp) +
+            (s.whatsappTryOnly
+              ? ' <span style="color:#ffb020">(try — may not be on WhatsApp)</span>'
+              : ' <span style="color:#3dd68c">(verified)</span>') +
             (rfq && rfqWameUrlForSupplier(rfq, s)
               ? '<br><a class="rfq-wame-btn" href="' +
                 escRfq(rfqWameUrlForSupplier(rfq, s)) +
-                '" target="_blank" rel="noopener">Send quotation (tap Send in WhatsApp)</a>'
+                '" target="_blank" rel="noopener">' +
+                (s.whatsappTryOnly ? 'Try send quotation on WhatsApp' : 'Send quotation (tap Send in WhatsApp)') +
+                '</a>'
               : '')
         )
       : s.phone
         ? row(
             'WhatsApp',
-            '<span style="opacity:0.75">Call number only — not verified on WhatsApp. Use Phone or IndiaMART Contact.</span>'
+            '<span style="opacity:0.75">No link — enable RFQ_WHATSAPP_TRY_PHONE=1 on server</span>'
           )
         : '') +
     (s.moq ? row('MOQ', escRfq(s.moq)) : '') +

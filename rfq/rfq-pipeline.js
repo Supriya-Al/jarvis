@@ -55,7 +55,7 @@ const {
   configHelp: whatsappConfigHelp,
   buildWaMeSendPlan
 } = require('../lib/whatsapp-send');
-const { resolveSupplierWhatsApp } = require('../lib/whatsapp-contact');
+const { resolveSupplierWhatsApp, hasWhatsAppForRfq } = require('../lib/whatsapp-contact');
 const { rfqFastMode } = require('../lib/rfq-mode');
 
 const PLATFORMS = [
@@ -449,6 +449,7 @@ function scoreSuppliersHeuristic(suppliers, intent) {
     if (s.email) score += 45;
     if (s.phone) score += 10;
     if (s.whatsapp && s.whatsappVerified) score += 15;
+    else if (s.whatsappTryOnly) score += 5;
     if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 15;
     if (s.company && !/^\d{4,}$/.test(String(s.company))) score += 8;
     const blob = `${s.name} ${s.snippet} ${s.url}`.toLowerCase();
@@ -552,7 +553,7 @@ function buildRfqWhatsAppMessage(intent, supplier) {
 
 async function sendRfqViaWhatsApp(suppliers, intent) {
   for (const s of suppliers) resolveSupplierWhatsApp(s);
-  const withWa = suppliers.filter((s) => s.whatsapp && s.whatsappVerified);
+  const withWa = suppliers.filter((s) => hasWhatsAppForRfq(s));
   const buildMsg = (s) => buildRfqWhatsAppMessage(intent, s);
 
   if (usesManualWaMeLinks() || renderWaMeMode()) {
@@ -573,7 +574,7 @@ async function sendRfqViaWhatsApp(suppliers, intent) {
 
   const results = [];
   for (const s of withWa) {
-    if (!s.whatsappVerified) continue;
+    if (!hasWhatsAppForRfq(s)) continue;
     const wa = s.whatsapp;
     const body = buildMsg(s);
     try {
@@ -725,8 +726,8 @@ function formatSupplierDetailBlock(s, rank, opts = {}) {
   if (s.phone) lines.push(`   Phone: ${s.phone}`);
   if (s.whatsappVerified && (s.whatsappDisplay || s.whatsapp)) {
     lines.push(`   WhatsApp (verified): ${s.whatsappDisplay || s.whatsapp}`);
-  } else if (s.phone) {
-    lines.push(`   Phone (call — may not be on WhatsApp): ${s.phone}`);
+  } else if (s.whatsappTryOnly && (s.whatsappDisplay || s.whatsapp)) {
+    lines.push(`   WhatsApp (try — may not be on WhatsApp): ${s.whatsappDisplay || s.whatsapp}`);
   }
   if (s.moq) lines.push(`   MOQ: ${s.moq}`);
   if (s.priceHint) lines.push(`   Price: ${s.priceHint}`);
@@ -766,11 +767,15 @@ function formatRfqSummary(campaign, sendResult) {
   const waResult = campaign.whatsappSendResult;
   if (waResult) {
     if (waResult.manual && waResult.wameLinks?.length) {
+      const tryOnly = waResult.wameLinks.filter((l) => l.unverified).length;
       lines.push(
-        `RFQ WhatsApp (FREE): ${waResult.wameLinks.length} chat links ready — open each link and tap Send:`
+        tryOnly === waResult.wameLinks.length
+          ? `RFQ WhatsApp (TRY): ${waResult.wameLinks.length} link(s) from call numbers — open on phone; tap Send if registered:`
+          : `RFQ WhatsApp (FREE): ${waResult.wameLinks.length} chat link(s) — open each and tap Send:`
       );
       waResult.wameLinks.forEach((l, i) => {
-        lines.push(`  ${i + 1}. ${l.name}: ${l.url}`);
+        const tag = l.unverified ? ' [try]' : '';
+        lines.push(`  ${i + 1}. ${l.name}${tag}: ${l.url}`);
       });
     } else {
       lines.push(`RFQ WhatsApp sent: ${waResult.sent} · Failed: ${waResult.failed}`);
@@ -917,8 +922,9 @@ async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
       withEmail: suppliers.filter((s) => s.email).length,
       withWhatsApp: suppliers.filter((s) => {
         resolveSupplierWhatsApp(s);
-        return !!(s.whatsapp && s.whatsappVerified);
+        return hasWhatsAppForRfq(s);
       }).length,
+      withWhatsAppVerified: suppliers.filter((s) => s.whatsapp && s.whatsappVerified).length,
       withPhone: suppliers.filter((s) => s.phone).length,
       top10: top10.length,
       top5: top5.length
@@ -944,7 +950,7 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
 
   const targets = campaign.top5 || [];
   for (const s of targets) resolveSupplierWhatsApp(s);
-  const waCount = targets.filter((s) => s.whatsapp && s.whatsappVerified).length;
+  const waCount = targets.filter((s) => hasWhatsAppForRfq(s)).length;
   const emailOnly = /\b(email only|e-?mail only|no whatsapp)\b/i.test(String(userMessage || ''));
 
   const useWhatsApp =
@@ -963,8 +969,11 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
       campaign.whatsappSendResult = whatsappSendResult;
       if (whatsappSendResult.manual && whatsappSendResult.linkCount) {
         campaign.warnings = campaign.warnings || [];
+        const tryN = (whatsappSendResult.wameLinks || []).filter((l) => l.unverified).length;
         campaign.warnings.push(
-          `WhatsApp (free): ${whatsappSendResult.linkCount} tap-to-send link(s) ready — open each link on your phone and tap Send.`
+          tryN
+            ? `WhatsApp: ${whatsappSendResult.linkCount} try-link(s) from call numbers — tap Send on phone; some may show "not on WhatsApp".`
+            : `WhatsApp (free): ${whatsappSendResult.linkCount} tap-to-send link(s) ready — open each on your phone and tap Send.`
         );
       }
       updateCampaign(campaign);
@@ -973,7 +982,7 @@ async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
       campaign.warnings = campaign.warnings || [];
       campaign.warnings.push(
         withPhone
-          ? 'Top-5 have call numbers but no verified WhatsApp link on IndiaMART pages — use Phone or Contact on IndiaMART (call numbers often are not on WhatsApp).'
+          ? 'No WhatsApp links built — set RFQ_WHATSAPP_TRY_PHONE=1 (default) or check phone numbers on listings.'
           : 'No WhatsApp numbers found on top-5 pages — RFQ not sent via WhatsApp.'
       );
       updateCampaign(campaign);
