@@ -43,15 +43,36 @@ function registerRfqRoutes(app, { callGemini }) {
 
   app.get('/api/rfq/status', (req, res) => {
     const smtp = getSmtpConfig();
+    const { rfqModeLabel } = require('../lib/rfq-mode');
+    const mode = rfqModeLabel();
     res.json({
       smtpConfigured: smtpReady(),
       smtpUser: smtp.user ? smtp.user.replace(/(.{2}).+(@.+)/, '$1***$2') : null,
       searchConfigured: require('../lib/search-env').getGoogleSearchConfig().configured,
       geminiConfigured: !!(process.env.GEMINI_API_KEY || '').trim(),
       whatsappConfigured: whatsappReady(),
-      searchNote: 'Custom Search API optional — RFQ uses Gemini web search or DuckDuckGo if CSE fails',
+      whatsappFreeWaMe: require('../lib/whatsapp-send').freeWaMeAvailable(),
+      whatsappMode: require('../lib/whatsapp-send').getWhatsAppMode(),
+      rfqMode: mode,
+      rfqFullMode: mode === 'full',
+      searchNote:
+        'Google Custom Search optional — RFQ uses Gemini web search + DuckDuckGo (set GEMINI_API_KEY on Render)',
       whatsappNote:
         'For auto WhatsApp RFQ: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WHATSAPP_FROM=whatsapp:+1…'
+    });
+  });
+
+  app.get('/api/rfq/platform-links', (req, res) => {
+    const { platformSearchUrls } = require('../lib/rfq-search');
+    const product = String(req.query.product || 'water bottles').trim() || 'water bottles';
+    const intent = {
+      product,
+      regions: ['India', 'China']
+    };
+    const items = platformSearchUrls(intent);
+    res.json({
+      product,
+      links: items.map((i) => ({ title: i.title, url: i.link, snippet: i.snippet }))
     });
   });
 
@@ -117,7 +138,8 @@ function registerRfqRoutes(app, { callGemini }) {
         return res.status(400).json({ error: 'message required' });
       }
       console.log('[RFQ] AUTO pipeline start:', String(message).slice(0, 120));
-      const result = await runRfqPipelineAuto(String(message).trim(), null);
+      const profileUrls = req.body?.profileUrls ?? req.body?.importLinks ?? null;
+      const result = await runRfqPipelineAuto(String(message).trim(), null, { profileUrls });
       console.log('[RFQ] AUTO done', result.campaign.id, '| sent:', result.sendResult?.sent ?? 0);
       res.json({
         ok: true,
@@ -144,7 +166,10 @@ function registerRfqRoutes(app, { callGemini }) {
         return res.status(400).json({ error: 'message required' });
       }
       console.log('[RFQ] pipeline start:', String(message).slice(0, 120));
-      const campaign = await runRfqPipeline(String(message).trim(), callGeminiJsonWithRetry);
+      const profileUrls = req.body?.profileUrls ?? req.body?.importLinks ?? null;
+      const campaign = await runRfqPipeline(String(message).trim(), callGeminiJsonWithRetry, {
+        profileUrls
+      });
       console.log('[RFQ] done', campaign.id, '| top5:', campaign.top5.length);
       res.json({
         ok: true,
@@ -166,12 +191,9 @@ function registerRfqRoutes(app, { callGemini }) {
       const { campaignId, useTop5 } = req.body || {};
       const campaign = getCampaign(campaignId);
       if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
-      if (!whatsappReady()) {
-        return res.status(400).json({ error: 'WhatsApp not configured (Twilio env vars)' });
-      }
       const targets = useTop5 !== false ? campaign.top5 : campaign.top10;
       const sendResult = await sendRfqViaWhatsApp(targets, campaign.intent);
-      campaign.whatsappSent = true;
+      campaign.whatsappSent = !sendResult.manual && (sendResult.sent || 0) > 0;
       campaign.whatsappSendResult = sendResult;
       updateCampaign(campaign);
       res.json({ ok: true, ...sendResult, campaignId });

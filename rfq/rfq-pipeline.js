@@ -14,9 +14,13 @@ const {
   shouldFilterSupplier,
   productSearchTerms,
   snippetProductScore,
-  isWeakBottleListing
+  isWeakBottleListing,
+  isBlockedSupplierUrl
 } = require('../lib/rfq-relevance');
-const { isPlatformDirectoryUrl } = require('../lib/supplier-scrape');
+const {
+  isPlatformDirectoryUrl,
+  isLikelySupplierProfileUrl
+} = require('../lib/supplier-scrape');
 const {
   cleanSupplierUrl,
   enrichSuppliersFromProfiles,
@@ -46,15 +50,13 @@ const {
   sendWhatsAppMessage,
   whatsappReady,
   webEnabled,
+  renderWaMeMode,
+  usesManualWaMeLinks,
   configHelp: whatsappConfigHelp,
   buildWaMeSendPlan
 } = require('../lib/whatsapp-send');
 const { resolveSupplierWhatsApp } = require('../lib/whatsapp-contact');
-
-/** Fast RFQ by default — set RFQ_FULL=1 to enable slow Gemini discovery + email hunts. */
-function rfqFastMode() {
-  return process.env.RFQ_FULL !== '1';
-}
+const { rfqFastMode } = require('../lib/rfq-mode');
 
 const PLATFORMS = [
   { id: 'indiamart', name: 'IndiaMART', site: 'indiamart.com' },
@@ -265,6 +267,71 @@ Parse typos (e.g. aquanity -> quantity context, bidget -> budget).`;
     console.warn('[RFQ] intent parse fallback:', e.message);
     return parseIntentFallback(userMessage);
   }
+}
+
+function parseProfileUrlsFromInput(textOrList) {
+  const rawList = Array.isArray(textOrList)
+    ? textOrList
+    : String(textOrList || '')
+        .split(/[\n,;]+/)
+        .concat(String(textOrList || '').match(/https?:\/\/[^\s<>"')\]]+/gi) || []);
+  const out = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    const link = cleanSupplierUrl(String(raw || '').trim());
+    if (!link || !/^https?:\/\//i.test(link) || seen.has(link)) continue;
+    if (!/indiamart|alibaba|made-in-china|tradeindia|exportersindia/i.test(link)) continue;
+    if (isPlatformDirectoryUrl(link) || isBlockedSupplierUrl(link)) continue;
+    if (!isLikelySupplierProfileUrl(link) && !/indiamart\.com\/proddetail/i.test(link)) continue;
+    seen.add(link);
+    out.push(link);
+  }
+  return out.slice(0, 30);
+}
+
+function supplierRecordFromProfileUrl(url, index, intent) {
+  const plat = detectPlatformFromLink(url);
+  const slug = companySlugFromUrl(url);
+  let name = humanizeSlug(slug) || '';
+  if (!name || isJunkSupplierTitle(name) || /^\d{4,}$/.test(name)) {
+    name = slug ? `Supplier (${slug})` : 'Imported supplier';
+  }
+  return {
+    id: `import-${index}-${Date.now()}`,
+    platform: plat.id,
+    platformName: plat.name,
+    name,
+    company: name,
+    url,
+    website: null,
+    snippet: 'Imported supplier profile (logged-in search)',
+    location: null,
+    email: null,
+    emailsFound: [],
+    phone: null,
+    phonesFound: [],
+    whatsapp: null,
+    whatsappDisplay: null,
+    whatsappsFound: [],
+    moq: null,
+    priceHint: null,
+    rating: null,
+    responseRate: null,
+    trustScore: 55,
+    filtered: false,
+    filterReason: null,
+    emailSource: null,
+    imported: true
+  };
+}
+
+function suppliersFromImportedUrls(urls, intent) {
+  const suppliers = [];
+  for (let i = 0; i < urls.length; i++) {
+    const s = supplierRecordFromProfileUrl(urls[i], i, intent);
+    if (isRelevantSupplier(s, intent)) suppliers.push(s);
+  }
+  return suppliers;
 }
 
 async function searchSuppliersFromWeb(intent) {
@@ -485,46 +552,29 @@ function buildRfqWhatsAppMessage(intent, supplier) {
 
 async function sendRfqViaWhatsApp(suppliers, intent) {
   for (const s of suppliers) resolveSupplierWhatsApp(s);
+  const withWa = suppliers.filter((s) => s.whatsapp);
+  const buildMsg = (s) => buildRfqWhatsAppMessage(intent, s);
 
-  if (!whatsappReady() && !webEnabled()) {
-    const plan = buildWaMeSendPlan(suppliers, (s) => buildRfqWhatsAppMessage(intent, s));
+  if (usesManualWaMeLinks() || renderWaMeMode()) {
+    const plan = buildWaMeSendPlan(withWa, buildMsg);
     return {
       sent: 0,
+      linkCount: plan.wameLinks.length,
       failed: plan.failed,
       results: plan.results,
       wameLinks: plan.wameLinks,
       manual: true,
-      note: 'FREE mode: open each link and tap Send in WhatsApp (no Twilio needed)'
-    };
-  }
-
-  if (webEnabled() && !whatsappReady()) {
-    const plan = buildWaMeSendPlan(suppliers, (s) => buildRfqWhatsAppMessage(intent, s));
-    return {
-      sent: 0,
-      failed: plan.failed,
-      results: plan.results,
-      wameLinks: plan.wameLinks,
-      manual: true,
-      note:
-        `Link WhatsApp first at ${require('../lib/whatsapp-send').getPublicBaseUrl()}/whatsapp — or use the wa.me links below (tap Send on each)`
+      mode: 'wame',
+      note: renderWaMeMode()
+        ? 'FREE on Render: open each link on your phone → WhatsApp opens with the quotation → tap Send (no Twilio).'
+        : 'FREE mode: open each wa.me link and tap Send in WhatsApp (no Twilio needed).'
     };
   }
 
   const results = [];
-  for (const s of suppliers) {
+  for (const s of withWa) {
     const wa = s.whatsapp;
-    if (!wa) {
-      results.push({
-        supplierId: s.id,
-        name: s.name,
-        whatsapp: null,
-        ok: false,
-        error: 'No WhatsApp number on profile'
-      });
-      continue;
-    }
-    const body = buildRfqWhatsAppMessage(intent, s);
+    const body = buildMsg(s);
     try {
       const info = await sendWhatsAppMessage(wa, body);
       results.push({
@@ -550,10 +600,14 @@ async function sendRfqViaWhatsApp(suppliers, intent) {
     }
   }
 
+  const skipped = suppliers.length - withWa.length;
   return {
     sent: results.filter((r) => r.ok).length,
     failed: results.filter((r) => !r.ok).length,
-    results
+    skippedNoNumber: skipped,
+    results,
+    manual: false,
+    mode: webEnabled() ? 'whatsapp-web' : 'twilio'
   };
 }
 
@@ -751,14 +805,28 @@ function formatRfqSummary(campaign, sendResult) {
   return lines.join('\n').trim();
 }
 
-async function runRfqPipeline(userMessage, callGeminiJson) {
+async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
   const warnings = [];
   if (!getGeminiApiKeyFromEnv()) {
     warnings.push('GEMINI_API_KEY missing — set at https://aistudio.google.com/apikey (used for AI + web search fallback).');
   }
 
   const intent = await parseUserIntent(userMessage, callGeminiJson);
+  const importedUrls = parseProfileUrlsFromInput(
+    options.profileUrls ?? options.importUrls ?? options.importedUrls ?? ''
+  );
+  if (importedUrls.length) {
+    warnings.push(
+      `Using ${importedUrls.length} pasted supplier profile link(s) plus web search (search while logged in on IndiaMART/Alibaba, then paste URLs here).`
+    );
+  }
+
   let suppliers = await searchSuppliers(intent);
+  if (importedUrls.length) {
+    const imported = suppliersFromImportedUrls(importedUrls, intent);
+    suppliers = mergeSupplierLists(imported, suppliers);
+    console.log('[RFQ] imported profiles:', importedUrls.length, '→', imported.length, 'suppliers');
+  }
   let searchProvider = getLastSearchProvider();
   const geminiSourced = suppliers.filter((s) => String(s.id || '').startsWith('gemini-')).length;
   if (geminiSourced > 0) {
@@ -865,23 +933,36 @@ async function runRfqPipeline(userMessage, callGeminiJson) {
 /**
  * Full automatic flow: search → filter → top 10 → top 5 → send RFQ (no follow-up questions).
  */
-async function runRfqPipelineAuto(userMessage, callGeminiJson) {
-  const campaign = await runRfqPipeline(userMessage, callGeminiJson);
+async function runRfqPipelineAuto(userMessage, callGeminiJson, options = {}) {
+  const campaign = await runRfqPipeline(userMessage, callGeminiJson, options);
   let sendResult = null;
   let whatsappSendResult = null;
-  const useWhatsApp = wantsWhatsAppChannel(userMessage);
-  const useEmail = wantsEmailChannel(userMessage);
-  campaign.channel = useWhatsApp && !useEmail ? 'whatsapp' : useEmail && !useWhatsApp ? 'email' : 'both';
 
   const targets = campaign.top5 || [];
   for (const s of targets) resolveSupplierWhatsApp(s);
+  const waCount = targets.filter((s) => s.whatsapp).length;
+  const emailOnly = /\b(email only|e-?mail only|no whatsapp)\b/i.test(String(userMessage || ''));
+
+  const useWhatsApp =
+    !emailOnly &&
+    (wantsWhatsAppChannel(userMessage) ||
+      waCount > 0 ||
+      /\b(quotation|quote|rfq)\b/i.test(String(userMessage || '')));
+
+  const useEmail = wantsEmailChannel(userMessage);
+  campaign.channel = useWhatsApp && !useEmail ? 'whatsapp' : useEmail && !useWhatsApp ? 'email' : 'both';
 
   if (useWhatsApp) {
-    const withWa = targets.filter((s) => s.whatsapp);
-    if (withWa.length) {
+    if (waCount > 0) {
       whatsappSendResult = await sendRfqViaWhatsApp(targets, campaign.intent);
-      campaign.whatsappSent = !whatsappSendResult.manual;
+      campaign.whatsappSent = !whatsappSendResult.manual && (whatsappSendResult.sent || 0) > 0;
       campaign.whatsappSendResult = whatsappSendResult;
+      if (whatsappSendResult.manual && whatsappSendResult.linkCount) {
+        campaign.warnings = campaign.warnings || [];
+        campaign.warnings.push(
+          `WhatsApp (free): ${whatsappSendResult.linkCount} tap-to-send link(s) ready — open each link on your phone and tap Send.`
+        );
+      }
       updateCampaign(campaign);
     } else {
       campaign.warnings = campaign.warnings || [];
@@ -919,6 +1000,7 @@ module.exports = {
   smtpReady,
   getSmtpConfig,
   parseJsonFromAi,
+  parseProfileUrlsFromInput,
   formatRfqSummary,
   runRfqPipeline,
   runRfqPipelineAuto,

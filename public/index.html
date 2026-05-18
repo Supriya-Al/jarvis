@@ -154,6 +154,9 @@ header{
 .rfq-card-lbl{color:rgba(0,212,255,0.55);min-width:72px;flex-shrink:0;}
 .rfq-card-val{color:#b8eaf8;}
 .rfq-card-val a{color:var(--c);text-decoration:underline;}
+.rfq-wame-panel{margin-top:10px;padding:10px 12px;background:rgba(0,255,136,0.08);border:1px solid rgba(0,255,136,0.35);border-radius:6px;font-size:11px;}
+.rfq-wame-panel ul{margin:8px 0 0;padding-left:18px;}
+.rfq-wame-btn{display:inline-block;margin-top:4px;color:var(--g)!important;font-weight:bold;}
 .rfq-summary-txt{white-space:pre-wrap;margin-bottom:4px;}
 
 /* COMPOSE MODAL */
@@ -2015,8 +2018,29 @@ function appendRfqToVoice(rfq, summary) {
   const panel = document.createElement('div');
   panel.className = 'vo-rfq-panel';
   top10.forEach((s, i) => {
-    panel.innerHTML += rfqCardHtml(s, i + 1, top5Ids.has(s.id));
+    panel.innerHTML += rfqCardHtml(s, i + 1, top5Ids.has(s.id), rfq);
   });
+  const wa = rfq.whatsappSendResult;
+  if (wa && wa.manual && wa.wameLinks && wa.wameLinks.length) {
+    const wPanel = document.createElement('div');
+    wPanel.className = 'rfq-wame-panel';
+    wPanel.innerHTML =
+      '<strong>WhatsApp (free)</strong><ul>' +
+      wa.wameLinks
+        .map(
+          (l, i) =>
+            '<li><a class="rfq-wame-btn" href="' +
+            escRfq(l.url) +
+            '" target="_blank" rel="noopener">#' +
+            (i + 1) +
+            ' ' +
+            escRfq(l.name) +
+            '</a></li>'
+        )
+        .join('') +
+      '</ul>';
+    panel.appendChild(wPanel);
+  }
   wrap.appendChild(panel);
   const scroll = wrap.closest('.vo-scroll') || wrap;
   scroll.scrollTop = scroll.scrollHeight;
@@ -2058,10 +2082,15 @@ async function pollRfqJob(jobId, opts) {
           appendRfqToVoice(d.rfq, reply);
           const em = (d.rfq && d.rfq.counts && d.rfq.counts.withEmail) || 0;
           const wa = (d.rfq && d.rfq.counts && d.rfq.counts.withWhatsApp) || 0;
-          const waSent = d.rfq && d.rfq.whatsappSendResult && d.rfq.whatsappSendResult.sent;
+          const waRes = d.rfq && d.rfq.whatsappSendResult;
+          const waSent = waRes && waRes.sent;
+          const waLinks = waRes && waRes.manual && waRes.linkCount;
           let tail = em + ' suppliers with email';
           if (wa) tail += ', ' + wa + ' with WhatsApp';
           if (waSent) tail += '. ' + waSent + ' quotation messages sent on WhatsApp';
+          else if (waLinks) {
+            tail += '. ' + waRes.linkCount + ' free WhatsApp links ready — tap each green Send button on screen';
+          }
           speakReply('Supplier sourcing complete. ' + tail + '. Scroll for details, sir.', replyLang);
         }
         document.getElementById('chat-msgs').scrollTop = 99999;
@@ -2338,7 +2367,13 @@ function escRfq(s) {
     .replace(/"/g, '&quot;');
 }
 
-function rfqCardHtml(s, rank, isTop5) {
+function rfqWameUrlForSupplier(rfq, s) {
+  const links = (rfq && rfq.whatsappSendResult && rfq.whatsappSendResult.wameLinks) || [];
+  const hit = links.find((l) => l.supplierId === s.id || l.name === s.name || l.name === s.company);
+  return hit && hit.url ? hit.url : null;
+}
+
+function rfqCardHtml(s, rank, isTop5, rfq) {
   const em =
     s.email ||
     (s.emailsFound && s.emailsFound.length ? s.emailsFound.join(', ') : '—');
@@ -2372,7 +2407,17 @@ function rfqCardHtml(s, rank, isTop5) {
     row('Profile', url) +
     row('Email', escRfq(em && em.includes('@') ? em : '—') + (s.emailSource && em && em.includes('@') ? ' <span style="opacity:0.6">(' + escRfq(s.emailSource) + ')</span>' : '')) +
     (s.phone && /^\+?\d/.test(String(s.phone)) ? row('Phone', escRfq(s.phone)) : '') +
-    (s.whatsappDisplay || s.whatsapp ? row('WhatsApp', escRfq(s.whatsappDisplay || s.whatsapp)) : '') +
+    (s.whatsappDisplay || s.whatsapp
+      ? row(
+          'WhatsApp',
+          escRfq(s.whatsappDisplay || s.whatsapp) +
+            (rfq && rfqWameUrlForSupplier(rfq, s)
+              ? '<br><a class="rfq-wame-btn" href="' +
+                escRfq(rfqWameUrlForSupplier(rfq, s)) +
+                '" target="_blank" rel="noopener">Send quotation (tap Send in WhatsApp)</a>'
+              : '')
+        )
+      : '') +
     (s.moq ? row('MOQ', escRfq(s.moq)) : '') +
     (s.priceHint ? row('Price', escRfq(s.priceHint)) : '') +
     (s.rating ? row('Rating', escRfq(s.rating)) : '') +
@@ -2391,8 +2436,23 @@ function appendRfqDetailsToBubble(el, rfq) {
   const summaryTxt = bub.textContent || '';
   let cards = '<div class="rfq-panel"><div class="rfq-panel-hdr">TOP 10 SUPPLIERS — FULL DETAILS</div>';
   top10.forEach((sup, i) => {
-    cards += rfqCardHtml(sup, i + 1, top5Ids.has(sup.id));
+    cards += rfqCardHtml(sup, i + 1, top5Ids.has(sup.id), rfq);
   });
+  const wa = rfq.whatsappSendResult;
+  if (wa && wa.manual && wa.wameLinks && wa.wameLinks.length) {
+    cards += '<div class="rfq-wame-panel"><strong>WhatsApp quotation (free)</strong><ul>';
+    wa.wameLinks.forEach((l, i) => {
+      cards +=
+        '<li><a class="rfq-wame-btn" href="' +
+        escRfq(l.url) +
+        '" target="_blank" rel="noopener">#' +
+        (i + 1) +
+        ' ' +
+        escRfq(l.name) +
+        ' — tap Send in WhatsApp</a></li>';
+    });
+    cards += '</ul></div>';
+  }
   cards += '</div>';
   bub.innerHTML =
     '<div class="rfq-summary-txt">' + escRfq(summaryTxt).replace(/\n/g, '<br>') + '</div>' + cards;

@@ -41,6 +41,19 @@
   </header>
   <main>
     <div class="card setup">
+      <strong>Supplier search (no Google Custom Search billing)</strong>
+      <p class="status">Uses <strong>GEMINI_API_KEY</strong> + DuckDuckGo. On Render, <strong>full discovery</strong> runs automatically. Optional: <code>RFQ_FULL=1</code> (full) or <code>RFQ_FAST=1</code> (fast).</p>
+      <p class="status" id="rfq-mode-status"></p>
+      <p class="status" id="platform-links"></p>
+    </div>
+
+    <div class="card">
+      <label>Import supplier profile links (optional)</label>
+      <textarea id="import-links" rows="4" placeholder="Paste company profile URLs from logged-in IndiaMART / Alibaba / Made-in-China (one per line)."></textarea>
+      <p class="status">JARVIS enriches these for email/phone and merges with web search.</p>
+    </div>
+
+    <div class="card setup">
       <strong>Gmail App Password (demojarvis3@gmail.com)</strong>
       <ol>
         <li>Sign in to Google → <strong>Account → Security → 2-Step Verification</strong> (must be ON).</li>
@@ -110,16 +123,38 @@
       ).join('');
     }
 
+    async function loadPlatformLinks(product) {
+      const el = document.getElementById('platform-links');
+      if (!el) return;
+      try {
+        const q = encodeURIComponent(product || 'water bottles');
+        const r = await fetch('/api/rfq/platform-links?product=' + q);
+        const d = await r.json();
+        el.innerHTML =
+          '<strong>Open search (log in on each site):</strong> ' +
+          (d.links || [])
+            .map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.title) + '</a>')
+            .join(' · ');
+      } catch {
+        el.textContent = '';
+      }
+    }
+
     async function loadStatus() {
       const r = await fetch('/api/rfq/status');
       const d = await r.json();
       const el = document.getElementById('cfg-status');
       el.innerHTML = [
         d.geminiConfigured ? '<span class="pill ok">Gemini</span>' : '<span class="pill bad">Gemini missing</span>',
-        d.searchConfigured ? '<span class="pill ok">Google Search</span>' : '<span class="pill bad">Search API missing</span>',
+        d.rfqFullMode ? '<span class="pill ok">RFQ full discovery</span>' : '<span class="pill">RFQ fast mode</span>',
+        d.searchConfigured ? '<span class="pill ok">Google CSE (optional)</span>' : '<span class="pill">No CSE (OK)</span>',
         d.smtpConfigured ? '<span class="pill ok">SMTP ' + esc(d.smtpUser) + '</span>' : '<span class="pill bad">SMTP not set</span>',
-        d.whatsappConfigured ? '<span class="pill ok">WhatsApp (Twilio)</span>' : '<span class="pill bad">WhatsApp not set</span>'
+        d.whatsappConfigured ? '<span class="pill ok">WhatsApp (Twilio)</span>' : '<span class="pill">WhatsApp wa.me / Twilio</span>'
       ].join(' ');
+      const modeEl = document.getElementById('rfq-mode-status');
+      if (modeEl) {
+        modeEl.textContent = 'Discovery mode: ' + (d.rfqMode || 'fast') + ' — ' + (d.searchNote || '');
+      }
     }
 
     document.getElementById('btn-run').addEventListener('click', async () => {
@@ -131,10 +166,14 @@
       st.textContent = 'Running… search platforms, extract emails, AI filter (1–3 min).';
       log('Pipeline started');
       try {
+        const importLinks = document.getElementById('import-links').value.trim();
         const r = await fetch('/api/rfq/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message })
+          body: JSON.stringify({
+            message,
+            importLinks: importLinks || undefined
+          })
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || 'Pipeline failed');
@@ -201,11 +240,33 @@
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || 'WhatsApp send failed');
-        log(`WhatsApp sent: ${d.sent}, failed: ${d.failed}`);
-        (d.results || []).forEach((x) =>
-          log((x.ok ? 'OK' : 'FAIL') + ' ' + (x.whatsapp || '') + ' — ' + (x.error || x.messageId || ''))
-        );
-        document.getElementById('run-status').textContent = `WhatsApp RFQ sent: ${d.sent} ok, ${d.failed} failed.`;
+        if (d.manual && d.wameLinks && d.wameLinks.length) {
+          log('FREE WhatsApp: open each link on your phone, then tap Send in WhatsApp:');
+          d.wameLinks.forEach((x, i) => log('#' + (i + 1) + ' ' + x.name + ': ' + x.url));
+          document.getElementById('run-status').innerHTML =
+            '<strong>' +
+            d.wameLinks.length +
+            ' tap-to-send links ready:</strong> ' +
+            d.wameLinks
+              .map(
+                (x, i) =>
+                  '<a href="' +
+                  esc(x.url) +
+                  '" target="_blank" rel="noopener">#' +
+                  (i + 1) +
+                  ' ' +
+                  esc(x.name) +
+                  '</a>'
+              )
+              .join(' · ');
+        } else {
+          log(`WhatsApp sent: ${d.sent}, failed: ${d.failed}`);
+          (d.results || []).forEach((x) =>
+            log((x.ok ? 'OK' : 'FAIL') + ' ' + (x.whatsapp || '') + ' — ' + (x.error || x.messageId || x.url || ''))
+          );
+          document.getElementById('run-status').textContent =
+            `WhatsApp RFQ sent: ${d.sent} ok, ${d.failed} failed.`;
+        }
       } catch (e) {
         log('WhatsApp error: ' + e.message);
         alert(e.message);
@@ -214,7 +275,12 @@
       }
     });
 
+    const rfqInput = document.getElementById('rfq-input');
+    rfqInput.addEventListener('change', () => loadPlatformLinks(rfqInput.value.slice(0, 80)));
+    rfqInput.addEventListener('blur', () => loadPlatformLinks(rfqInput.value.slice(0, 80)));
+
     loadStatus();
+    loadPlatformLinks('water bottles');
   </script>
 </body>
 </html>

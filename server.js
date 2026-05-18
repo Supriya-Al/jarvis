@@ -104,6 +104,17 @@ if (renderWaMeMode()) {
 }
 console.log('RFQ UI: /rfq');
 {
+  const { rfqModeLabel } = require('./lib/rfq-mode');
+  const mode = rfqModeLabel();
+  console.log(
+    'RFQ discovery mode:',
+    mode,
+    mode === 'full'
+      ? '(RFQ_FULL=1 or Render default — Gemini + email hunts)'
+      : '(set RFQ_FULL=1 or deploy on Render for full mode)'
+  );
+}
+{
   const { searchWebItemsWithPlatformFallback, getLastSearchProvider } = require('./lib/rfq-search');
   searchWebItemsWithPlatformFallback('water bottle supplier test', { product: 'water bottles' }, 5)
     .then((items) => {
@@ -1306,11 +1317,16 @@ app.post('/api/jarvis/chat', async (req, res) => {
       console.log('[jarvis/chat] RFQ auto pipeline (background job)');
       const { startRfqJob } = require('./rfq/rfq-jobs');
       const jobId = startRfqJob(message, () => runRfqPipelineAuto(message, null));
-      const viaWa = /\b(whatsapp|whats\s*app)\b/i.test(message);
+      const viaWa = /\b(whatsapp|whats\s*app|quotation|quote)\b/i.test(message);
+      const onRenderFreeWa =
+        !!(process.env.RENDER || process.env.RENDER_EXTERNAL_URL) &&
+        !require('./lib/whatsapp-send').whatsappReady();
       return res.json({
         reply: viaWa
-          ? 'Supplier sourcing started, sir. Finding suppliers and WhatsApp numbers — quotation messages will be sent automatically when ready (30–90 seconds).'
-          : 'Supplier sourcing started, sir. Searching Alibaba, Made-in-China, and IndiaMART — extracting emails. This takes about 30–90 seconds.',
+          ? onRenderFreeWa
+            ? 'Supplier sourcing started, sir. I will find suppliers with WhatsApp numbers and prepare free tap-to-send quotation links for your phone (30–90 seconds).'
+            : 'Supplier sourcing started, sir. Finding suppliers and WhatsApp numbers — quotation messages will be sent when ready (30–90 seconds).'
+          : 'Supplier sourcing started, sir. Searching Alibaba, Made-in-China, and IndiaMART — emails and WhatsApp where found. About 30–90 seconds.',
         rfqJobId: jobId,
         language: replyLang
       });
