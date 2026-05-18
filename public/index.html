@@ -156,10 +156,8 @@ header{
 .rfq-card-val a{color:var(--c);text-decoration:underline;}
 .rfq-wame-panel{margin-top:10px;padding:10px 12px;background:rgba(0,255,136,0.08);border:1px solid rgba(0,255,136,0.35);border-radius:6px;font-size:11px;}
 .rfq-wame-panel ul{margin:8px 0 0;padding-left:18px;}
-.rfq-wame-btn{display:inline-block;margin-top:4px;color:var(--g)!important;font-weight:bold;}
-.rfq-wame-btn-disabled{opacity:0.4;pointer-events:none;cursor:not-allowed;}
-.rfq-wa-confirm{display:block;margin-top:6px;font-size:11px;color:var(--c2);cursor:pointer;}
-.rfq-wa-confirm input{margin-right:6px;vertical-align:middle;}
+.rfq-wame-btn{display:inline-block;margin-top:6px;color:var(--g)!important;font-weight:bold;cursor:pointer;text-decoration:underline;}
+.rfq-wa-warn{display:block;margin-top:4px;font-size:11px;color:#ffb020;line-height:1.4;}
 .rfq-summary-txt{white-space:pre-wrap;margin-bottom:4px;}
 
 /* COMPOSE MODAL */
@@ -2069,15 +2067,13 @@ function appendRfqToVoice(rfq, summary) {
     wPanel.className = 'rfq-wame-panel';
     wPanel.innerHTML =
       '<strong>WhatsApp quotation</strong>' +
-      '<div style="opacity:0.85;margin-top:4px">Verified: open link. Unverified: tick checkbox after checking listing.</div>' +
+      '<div style="opacity:0.85;margin-top:4px">Tap green link → WhatsApp opens with quotation → tap Send. Check listing if marked try phone.</div>' +
       '<ul>' +
-      wa.wameLinks.map((l, i) => rfqWameListItemHtml(l, i)).join('') +
+      wa.wameLinks.map((l, i) => rfqWameListItemHtml(l, i, rfq)).join('') +
       '</ul>';
     panel.appendChild(wPanel);
-    bindRfqWaConfirm(wPanel);
   }
   wrap.appendChild(panel);
-  bindRfqWaConfirm(panel);
   const scroll = wrap.closest('.vo-scroll') || wrap;
   scroll.scrollTop = scroll.scrollHeight;
 }
@@ -2414,60 +2410,52 @@ function hasWhatsAppForRfqUi(s, rfq) {
   return !!(s.whatsappTryOnly && s.whatsapp);
 }
 
-function bindRfqWaConfirm(root) {
-  if (!root) return;
-  root.querySelectorAll('input[data-rfq-wa-confirm]').forEach((cb) => {
-    if (cb.dataset.bound) return;
-    cb.dataset.bound = '1';
-    cb.addEventListener('change', function () {
-      const lid = cb.getAttribute('data-rfq-wa-confirm');
-      const link = root.querySelector('[data-rfq-wa-link="' + lid + '"]');
-      if (!link) return;
-      if (cb.checked) {
-        link.classList.remove('rfq-wame-btn-disabled');
-        link.removeAttribute('aria-disabled');
-      } else {
-        link.classList.add('rfq-wame-btn-disabled');
-        link.setAttribute('aria-disabled', 'true');
-      }
-    });
-  });
+/** URLs in href must not pass through escRfq (& becomes &amp; and breaks wa.me). */
+function escHref(url) {
+  const u = String(url || '').trim();
+  if (!u || !/^https?:\/\//i.test(u)) return '';
+  return u.replace(/"/g, '%22');
+}
+
+function rfqProfileUrlForWaLink(l, rfq) {
+  if (l && l.profileUrl) return l.profileUrl;
+  const top = (rfq && (rfq.top10 || rfq.top5 || [])) || [];
+  const hit = top.find(
+    (s) =>
+      (l.supplierId && s.id === l.supplierId) ||
+      s.name === l.name ||
+      (s.company && s.company === l.name)
+  );
+  return hit && hit.url ? hit.url : null;
 }
 
 function rfqWaLinkBlock(url, label, opts) {
   opts = opts || {};
-  const needsConfirm = !!opts.unverified;
-  const lid = escRfq(opts.linkId || 'wa-' + Math.random().toString(36).slice(2, 9));
-  const dis = needsConfirm ? ' rfq-wame-btn-disabled' : '';
-  const confirm = needsConfirm
-    ? '<label class="rfq-wa-confirm"><input type="checkbox" data-rfq-wa-confirm="' +
-      lid +
-      '"> I verified this supplier on the listing (company + number)</label>'
-    : '';
+  const safeUrl = escHref(url);
+  if (!safeUrl) {
+    return '<span style="color:#ff6b6b">WhatsApp link missing — check supplier has a phone number</span>';
+  }
+  const warn = opts.unverified
+    ? '<span class="rfq-wa-warn">Unverified call number — open the listing first and confirm company name, then tap Send in WhatsApp.</span>'
+    : '<span class="rfq-wa-warn" style="color:#3dd68c">Verified WhatsApp on listing</span>';
   return (
-    confirm +
-    '<br><a class="rfq-wame-btn' +
-    dis +
-    '" data-rfq-wa-link="' +
-    lid +
-    '" href="' +
-    escRfq(url) +
-    '" target="_blank" rel="noopener"' +
-    (needsConfirm ? ' aria-disabled="true"' : '') +
-    '>' +
+    warn +
+    '<br><a class="rfq-wame-btn" href="' +
+    safeUrl +
+    '" target="_blank" rel="noopener noreferrer">' +
     escRfq(label) +
     '</a>'
   );
 }
 
-function rfqWameListItemHtml(l, i) {
+function rfqWameListItemHtml(l, i, rfq) {
   const tag = l.unverified
-    ? ' <span style="color:#ffb020;font-size:10px">(unverified number)</span>'
-    : ' <span style="color:#3dd68c;font-size:10px">(verified on listing)</span>';
-  const prof = l.profileUrl
-    ? ' · <a href="' + escRfq(l.profileUrl) + '" target="_blank" rel="noopener" style="opacity:0.85">listing</a>'
+    ? ' <span style="color:#ffb020;font-size:10px">(try phone)</span>'
+    : ' <span style="color:#3dd68c;font-size:10px">(verified)</span>';
+  const profUrl = rfqProfileUrlForWaLink(l, rfq);
+  const prof = profUrl
+    ? ' · <a href="' + escHref(profUrl) + '" target="_blank" rel="noopener noreferrer" style="opacity:0.85">Open listing</a>'
     : '';
-  const linkId = 'list-' + (l.supplierId || i);
   return (
     '<li>#' +
     (i + 1) +
@@ -2475,8 +2463,7 @@ function rfqWameListItemHtml(l, i) {
     escRfq(l.name) +
     tag +
     prof +
-    ' — ' +
-    rfqWaLinkBlock(l.url, 'Send quotation on WhatsApp', { unverified: l.unverified, linkId: linkId }) +
+    rfqWaLinkBlock(l.url, 'Send quotation on WhatsApp', { unverified: l.unverified }) +
     '</li>'
   );
 }
@@ -2494,7 +2481,7 @@ function rfqCardHtml(s, rank, isTop5, rfq) {
   const cleanLink = (s.url || '').replace(/&amp;/g, '&').split('?')[0];
   const linkLabel = cleanLink && cleanLink.length > 72 ? cleanLink.slice(0, 72) + '…' : cleanLink;
   const url = cleanLink
-    ? '<a href="' + escRfq(cleanLink) + '" target="_blank" rel="noopener">' + escRfq(linkLabel) + '</a>'
+    ? '<a href="' + escHref(cleanLink) + '" target="_blank" rel="noopener noreferrer">' + escRfq(linkLabel) + '</a>'
     : '—';
   const row = (lbl, val) =>
     '<div class="rfq-card-row"><span class="rfq-card-lbl">' +
@@ -2526,13 +2513,12 @@ function rfqCardHtml(s, rank, isTop5, rfq) {
           'WhatsApp',
           escRfq(s.whatsappDisplay || s.whatsapp) +
             (s.whatsappTryOnly
-              ? ' <span style="color:#ffb020">(unverified — confirm below)</span>'
-              : ' <span style="color:#3dd68c">(verified on listing)</span>') +
+              ? ' <span style="color:#ffb020">(try phone)</span>'
+              : ' <span style="color:#3dd68c">(verified)</span>') +
             (rfq && rfqWameUrlForSupplier(rfq, s)
               ? '<br>' +
                 rfqWaLinkBlock(rfqWameUrlForSupplier(rfq, s), 'Send quotation on WhatsApp', {
-                  unverified: !!s.whatsappTryOnly,
-                  linkId: 'card-' + (s.id || rank)
+                  unverified: !!s.whatsappTryOnly
                 })
               : '')
         )
@@ -2568,10 +2554,10 @@ function appendRfqDetailsToBubble(el, rfq) {
   if (wa && wa.manual && wa.wameLinks && wa.wameLinks.length) {
     cards +=
       '<div class="rfq-wame-panel"><strong>WhatsApp quotation</strong>' +
-      '<div style="opacity:0.85;margin-top:4px">Verified: open link. Unverified: tick checkbox after checking listing.</div>' +
+      '<div style="opacity:0.85;margin-top:4px">Tap green link → WhatsApp opens with quotation → tap Send. Check listing if marked try phone.</div>' +
       '<ul>';
     wa.wameLinks.forEach((l, i) => {
-      cards += rfqWameListItemHtml(l, i);
+      cards += rfqWameListItemHtml(l, i, rfq);
     });
     cards += '</ul></div>';
   }
@@ -2579,7 +2565,6 @@ function appendRfqDetailsToBubble(el, rfq) {
   bub.innerHTML =
     '<div class="rfq-summary-txt">' + escRfq(summaryTxt).replace(/\n/g, '<br>') + '</div>' + cards;
   bub.style.whiteSpace = 'normal';
-  bindRfqWaConfirm(bub);
 }
 
 async function askJarvis(text) {
