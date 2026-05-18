@@ -1258,8 +1258,8 @@ window.addEventListener('DOMContentLoaded', () => {
       cloudSttAvailable = !!d.available;
       try {
         const off = localStorage.getItem('jarvis_cloud_stt') === '0';
-        useCloudStt = cloudSttAvailable && (!off || IS_MOBILE);
-        if (IS_MOBILE && cloudSttAvailable) useCloudStt = true;
+        // Laptop + phone: use Gemini cloud mic when available (avoids Windows Web Speech mic conflicts)
+        useCloudStt = cloudSttAvailable && !off;
       } catch (e) {
         useCloudStt = cloudSttAvailable;
       }
@@ -1403,7 +1403,9 @@ function setOrbState(state) {
 function openVoice() {
   buildWave();
   const compat = document.getElementById('voice-compat-msg');
-  if (!HAS_SR) {
+  if (!HAS_SR && !useCloudStt && !cloudSttAvailable) {
+    compat.innerHTML =
+      '⚠ Voice on laptop needs Chrome or Edge, or set GEMINI_API_KEY on the server for cloud voice.';
     compat.classList.add('show');
   } else if (!IS_HTTPS && IS_MOBILE) {
     compat.innerHTML = '⚠ Microphone access requires HTTPS on mobile.<br>Your site is running on HTTP — voice will not work.';
@@ -1457,6 +1459,39 @@ async function setupMic() {
   }
 }
 
+function micDeniedHelp(err) {
+  const n = err && (err.name || err.code || '');
+  if (n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'not-allowed') {
+    return (
+      'Microphone blocked. In Chrome/Edge: click the lock or tune icon in the address bar → ' +
+      'Microphone → Allow for this site, then reload. Also check Windows Settings → Privacy → Microphone → allow desktop apps/browser.'
+    );
+  }
+  return 'Could not access microphone: ' + (err && err.message ? err.message : String(err || 'denied'));
+}
+
+/** Desktop browser speech: grant mic once in the click handler (Windows often denies if only Web Speech asks). */
+async function startDesktopListening() {
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    try {
+      if (micStream) {
+        micStream.getTracks().forEach((t) => t.stop());
+        micStream = null;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+        video: false
+      });
+      stream.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      toast(micDeniedHelp(e), 'error');
+      setOrbState('idle');
+      return;
+    }
+  }
+  startListening();
+}
+
 // ── TOGGLE LISTEN ──
 function toggleListen() {
   if (useCloudStt) {
@@ -1465,6 +1500,10 @@ function toggleListen() {
     return;
   }
   if (isListening) { stopListening({ flushMobileBuffer: true }); return; }
+  if (!IS_MOBILE) {
+    void startDesktopListening();
+    return;
+  }
   startListening();
 }
 
@@ -1496,7 +1535,14 @@ async function startCloudListening() {
   audioChunks = [];
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    if (micStream) {
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true },
+      video: false
+    });
     micStream = stream;
 
     try {
@@ -1544,7 +1590,7 @@ async function startCloudListening() {
       if (isListening) stopCloudListening({ flush: true });
     }, CLOUD_RECORD_MAX_MS);
   } catch (e) {
-    toast('Microphone access denied. Allow mic in browser settings, sir.', 'error');
+    toast(micDeniedHelp(e), 'error');
     setOrbState('idle');
   }
 }
@@ -1676,14 +1722,8 @@ function startListening() {
     isListening = true;
     setOrbState('listening');
     toast('Listening, sir...', 'info');
-    if (IS_MOBILE) {
-      // Never open real mic here — conflicts with SpeechRecognition on Android (and some iOS).
-      animateFakeWave('active');
-    } else {
-      setupMic().then(() => {
-        if (isListening) animateMicWave();
-      });
-    }
+    // Do not call getUserMedia here — on Windows it fights Web Speech API and shows "denied".
+    animateFakeWave('active');
   };
 
   // Mobile: accumulate all isFinal chunks; first isFinal alone is often just "tell".
@@ -1728,7 +1768,7 @@ function startListening() {
     setOrbState('idle');
     let errMsg = 'Voice error: ' + e.error;
     if (e.error === 'not-allowed') {
-      errMsg = 'Microphone access denied. Please allow mic in browser settings.';
+      errMsg = micDeniedHelp({ name: 'NotAllowedError' });
     } else if (e.error === 'network') {
       errMsg = 'Network error. Ensure you are on HTTPS.';
     } else if (e.error === 'no-speech') {
