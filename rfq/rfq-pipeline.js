@@ -19,6 +19,8 @@ const {
 } = require('../lib/rfq-relevance');
 const {
   isPlatformDirectoryUrl,
+  isB2BCategoryListingUrl,
+  isRealSupplierProfileUrl,
   isLikelySupplierProfileUrl
 } = require('../lib/supplier-scrape');
 const {
@@ -58,6 +60,7 @@ const {
 const {
   resolveSupplierWhatsApp,
   hasWhatsAppForRfq,
+  hasVerifiedBusinessWhatsApp,
   phoneFallbackEnabled,
   whatsappSafetyMode
 } = require('../lib/whatsapp-contact');
@@ -286,8 +289,8 @@ function parseProfileUrlsFromInput(textOrList) {
     const link = cleanSupplierUrl(String(raw || '').trim());
     if (!link || !/^https?:\/\//i.test(link) || seen.has(link)) continue;
     if (!/indiamart|alibaba|made-in-china|tradeindia|exportersindia/i.test(link)) continue;
-    if (isPlatformDirectoryUrl(link) || isBlockedSupplierUrl(link)) continue;
-    if (!isLikelySupplierProfileUrl(link) && !/indiamart\.com\/proddetail/i.test(link)) continue;
+    if (isPlatformDirectoryUrl(link) || isB2BCategoryListingUrl(link) || isBlockedSupplierUrl(link)) continue;
+    if (!isRealSupplierProfileUrl(link) && !/indiamart\.com\/proddetail/i.test(link)) continue;
     seen.add(link);
     out.push(link);
   }
@@ -343,8 +346,9 @@ async function searchSuppliersFromWeb(intent) {
   const items = await discoverSuppliersForIntent(intent);
   const suppliers = [];
   for (const it of items) {
-    if (!it.link || isPlatformDirectoryUrl(it.link)) continue;
+    if (!it.link || isPlatformDirectoryUrl(it.link) || isB2BCategoryListingUrl(it.link)) continue;
     const url = cleanSupplierUrl(it.link);
+    if (!isRealSupplierProfileUrl(url)) continue;
     const plat = detectPlatformFromLink(url);
     const slug = companySlugFromUrl(url);
     let name = (it.title || '').slice(0, 200);
@@ -453,8 +457,10 @@ function scoreSuppliersHeuristic(suppliers, intent) {
     let score = 20;
     if (s.email) score += 45;
     if (s.phone) score += 10;
-    if (s.whatsapp && s.whatsappVerified) score += 15;
-    else if (s.whatsappTryOnly) score += 5;
+    if (hasVerifiedBusinessWhatsApp(s)) score += 25;
+    else if (s.whatsappTryOnly) score += 4;
+    if (isRealSupplierProfileUrl(s.url)) score += 12;
+    else score -= 35;
     if (/indiamart|alibaba|made-in-china/i.test(s.url || '')) score += 15;
     if (s.company && !/^\d{4,}$/.test(String(s.company))) score += 8;
     const blob = `${s.name} ${s.snippet} ${s.url}`.toLowerCase();
@@ -927,7 +933,7 @@ async function runRfqPipeline(userMessage, callGeminiJson, options = {}) {
         resolveSupplierWhatsApp(s);
         return hasWhatsAppForRfq(s);
       }).length,
-      withWhatsAppVerified: suppliers.filter((s) => s.whatsapp && s.whatsappVerified).length,
+      withWhatsAppVerified: suppliers.filter((s) => hasVerifiedBusinessWhatsApp(s)).length,
       withPhone: suppliers.filter((s) => s.phone).length,
       top10: top10.length,
       top5: top5.length

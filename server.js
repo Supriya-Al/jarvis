@@ -107,11 +107,12 @@ if (process.env.RENDER) {
 if (renderWaMeMode()) {
   console.log('   (WHATSAPP_WEB is disabled on Render — this is expected)');
 }
+const waSafety = require('./lib/whatsapp-safety');
 console.log(
-  'RFQ WhatsApp (demo):',
-  require('./lib/whatsapp-safety').phoneFallbackEnabled()
-    ? 'TRY_PHONE on — wa.me links from listing phones (default)'
-    : 'verified-only — set RFQ_WHATSAPP_TRY_PHONE=1 for demo links'
+  'RFQ WhatsApp verification:',
+  waSafety.phoneFallbackEnabled()
+    ? 'try-phone — confirm listing before Send; set RFQ_WHATSAPP_TRY_PHONE=0 for verified-only'
+    : 'verified-only — wa.me only from WhatsApp button on supplier page (Render default)'
 );
 console.log('RFQ UI: /rfq');
 {
