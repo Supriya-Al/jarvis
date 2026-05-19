@@ -79,6 +79,21 @@ class MainActivity : FlutterActivity() {
                         val url = call.argument<String>("url")
                         result.success(!url.isNullOrBlank() && openUrlInApp(pkg, url))
                     }
+                    "openAppByName" -> {
+                        val query = call.argument<String>("query") ?: ""
+                        val entry = InstalledAppFinder.find(packageManager, query)
+                        if (entry != null && openPackage(entry.packageName)) {
+                            result.success(
+                                hashMapOf(
+                                    "opened" to true,
+                                    "package" to entry.packageName,
+                                    "label" to entry.label
+                                )
+                            )
+                        } else {
+                            result.success(hashMapOf("opened" to false))
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }

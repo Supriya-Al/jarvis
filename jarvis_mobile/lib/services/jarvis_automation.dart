@@ -86,7 +86,11 @@ class JarvisAutomation {
           case 'open_app':
             final app = step['app'] as String? ?? '';
             final pkgs = AppLauncher.packagesFor(app);
-            if (pkgs != null && await NativeLauncher.openFirst(pkgs)) {
+            var openedApp = pkgs != null && await NativeLauncher.openFirst(pkgs);
+            if (!openedApp) {
+              openedApp = (await NativeLauncher.openAppByName(app)).opened;
+            }
+            if (openedApp) {
               ok++;
             } else {
               errors.add('open_app:$app');

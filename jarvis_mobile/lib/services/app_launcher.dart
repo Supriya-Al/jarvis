@@ -112,6 +112,29 @@ class AppLauncher {
     return t.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
+  /// App name from "open X" even when not in the built-in alias list.
+  static String? extractOpenTarget(String phrase) {
+    final t = normalizeOpenCommand(phrase).toLowerCase().trim();
+    final m = RegExp(
+      r'(?:hey\s+jarvis[,\s]*)?(?:open|launch|start)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(t);
+    if (m == null) return null;
+    var target = m.group(1)!.trim();
+    final andSplit = RegExp(
+      r'\s+and\s+(?:go to|visit|navigate to|open|search|search for|find)\s+',
+      caseSensitive: false,
+    );
+    if (andSplit.hasMatch(target)) {
+      target = target.split(andSplit).first.trim();
+    }
+    target = target.split(RegExp(r'[.,!?;]')).first.trim();
+    target = target.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').trim();
+    target = target.replaceAll(RegExp(r'\s+'), ' ');
+    target = target.replaceAll(RegExp(r'\s+app$'), '').trim();
+    return target.isEmpty ? null : target;
+  }
+
   static String? matchAppName(String phrase) {
     final t = normalizeOpenCommand(phrase).toLowerCase().trim();
     final open = RegExp(
@@ -202,9 +225,10 @@ class AppLauncher {
   static Future<String> openByVoice(String raw) async {
     final cleaned = normalizeOpenCommand(raw);
     final task = parseTask(cleaned);
-    final appKey = task?.appKey ?? matchAppName(cleaned);
+    final target = extractOpenTarget(cleaned);
+    final appKey = task?.appKey ?? matchAppName(cleaned) ?? target;
 
-    if (appKey == null) {
+    if (appKey == null || appKey.isEmpty) {
       return 'Could not understand which app to open, sir.';
     }
 
@@ -215,7 +239,12 @@ class AppLauncher {
 
     final pkgs = _aliases[appKey];
     if (pkgs == null) {
-      return 'App "$appKey" is not mapped yet, sir. Try chrome, whatsapp, or flipkart.';
+      final installed = await NativeLauncher.openAppByName(appKey);
+      if (installed.opened) {
+        final name = installed.label ?? appKey;
+        return 'Opening $name, sir.';
+      }
+      return 'No installed app found for "$appKey", sir. Check the name on your phone.';
     }
     if (pkgs.contains('com.jarvis.assistant.jarvis_mobile')) {
       return 'JARVIS is already running, sir.';

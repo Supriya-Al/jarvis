@@ -36,6 +36,23 @@ class NativeLauncher {
     return false;
   }
 
+  /// Search installed apps on the phone and open the best label/package match.
+  static Future<InstalledAppOpenResult> openAppByName(String query) async {
+    try {
+      final r = await _channel.invokeMethod<Map<Object?, Object?>>('openAppByName', {
+        'query': query,
+      });
+      if (r == null) return const InstalledAppOpenResult(opened: false);
+      return InstalledAppOpenResult(
+        opened: r['opened'] == true,
+        package: r['package'] as String?,
+        label: r['label'] as String?,
+      );
+    } catch (_) {
+      return const InstalledAppOpenResult(opened: false);
+    }
+  }
+
   /// Open a URL inside a specific app (e.g. Chrome → alibaba.com).
   static Future<bool> openUrlInApp(String package, String url) async {
     try {
@@ -48,4 +65,11 @@ class NativeLauncher {
       return false;
     }
   }
+}
+
+class InstalledAppOpenResult {
+  const InstalledAppOpenResult({required this.opened, this.package, this.label});
+  final bool opened;
+  final String? package;
+  final String? label;
 }
