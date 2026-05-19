@@ -12,6 +12,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'config.dart';
 import 'services/app_launcher.dart';
 import 'services/app_task_voice.dart';
+import 'services/browser_intent.dart';
 import 'services/jarvis_automation.dart';
 import 'services/jarvis_fg_service.dart';
 import 'services/jarvis_stt.dart';
@@ -394,6 +395,17 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         _status = msg;
       });
       await _tts.speak(msg);
+      return;
+    }
+
+    // Browser in Chrome / website — additive; does not change openByVoice paths.
+    final browserMsg = await BrowserIntent.tryOpen(phrase);
+    if (browserMsg != null) {
+      setState(() {
+        _busy = false;
+        _status = browserMsg;
+      });
+      await _tts.speak(browserMsg);
       return;
     }
 
