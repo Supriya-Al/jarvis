@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/material.dart';
@@ -9,19 +11,17 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'config.dart';
 import 'services/app_launcher.dart';
-import 'services/jarvis_foreground.dart';
+import 'services/jarvis_fg_service.dart';
 import 'services/jarvis_stt.dart';
 import 'services/jarvis_tts.dart';
-import 'services/jarvis_wake_service.dart';
 import 'services/whatsapp_voice.dart';
 
 const _kJarvisUserAgent =
     'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) '
     'Chrome/120.0.0.0 Mobile Safari/537.36 JarvisAndroid/1.0';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  await JarvisForeground.init();
   runApp(const JarvisApp());
 }
 
@@ -56,14 +56,15 @@ class JarvisHomePage extends StatefulWidget {
 class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObserver {
   final JarvisStt _stt = JarvisStt();
   final JarvisTts _tts = JarvisTts();
-  final JarvisWakeService _wake = JarvisWakeService();
   final AppLinks _appLinks = AppLinks();
   late final WebViewController _web;
 
+  StreamSubscription<String>? _fgSub;
   bool _recording = false;
   bool _busy = false;
-  bool _backgroundOn = false;
-  String _status = 'Tap mic once — speak — auto-stops when you pause';
+  bool _fgRunning = false;
+  bool _fgMicOn = false;
+  String _status = 'Tap mic — or enable background service (ear icon)';
   bool _voiceReady = false;
 
   @override
@@ -73,22 +74,65 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     _initWebView();
     _initVoice();
     _listenAuthDeepLink();
+    _listenForegroundEvents();
+    _syncForegroundState();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _wake.setEnabled(false, onWake: () {});
-    JarvisForeground.stop();
+    _fgSub?.cancel();
     _stt.dispose();
     _tts.dispose();
     super.dispose();
+  }
+
+  void _listenForegroundEvents() {
+    _fgSub = JarvisFgService.events.listen((event) async {
+      if (!mounted) return;
+      switch (event) {
+        case 'mic_on':
+          setState(() {
+            _fgMicOn = true;
+            _status = 'Background: Mic ON — say "Hey Jarvis"';
+          });
+          break;
+        case 'mic_off':
+          setState(() {
+            _fgMicOn = false;
+            _status = 'Background: Mic OFF — tap Mic in notification';
+          });
+          break;
+        case 'stopped':
+          setState(() {
+            _fgRunning = false;
+            _fgMicOn = false;
+            _status = 'Background service stopped.';
+          });
+          break;
+        case 'wake':
+          await _onHeyJarvisFromBackground();
+          break;
+      }
+    });
+  }
+
+  Future<void> _syncForegroundState() async {
+    final running = await JarvisFgService.isRunning();
+    final mic = await JarvisFgService.isMicOn();
+    if (mounted) {
+      setState(() {
+        _fgRunning = running;
+        _fgMicOn = mic;
+      });
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _silentAuthOnly();
+      _syncForegroundState();
     }
   }
 
@@ -136,12 +180,15 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       setState(() => _status = 'Microphone permission required, sir.');
       return;
     }
+    if (Platform.isAndroid) {
+      await Permission.notification.request();
+    }
     final cloud = await _stt.isAvailable;
     if (mounted) {
       setState(() {
         _voiceReady = mic.isGranted && cloud;
         _status = cloud
-            ? 'Tap mic — speak — stops automatically. Enable background ear in ⋮ menu.'
+            ? 'Tap mic, or ear icon for notification bar (like screen recorder).'
             : 'GEMINI_API_KEY missing on server.';
       });
     }
@@ -180,9 +227,6 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     final uri = Uri.parse(url);
     if (await canLaunchUrl(uri)) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
-      if (mounted) {
-        setState(() => _status = 'Sign in in Chrome — return here when done.');
-      }
     }
   }
 
@@ -213,37 +257,31 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     ''');
   }
 
-  Future<void> _toggleBackground() async {
-    if (_backgroundOn) {
-      await _wake.setEnabled(false, onWake: () {});
-      await JarvisForeground.stop();
+  Future<void> _toggleForeground() async {
+    if (_fgRunning) {
+      await JarvisFgService.stop();
       setState(() {
-        _backgroundOn = false;
-        _status = 'Background listening off.';
+        _fgRunning = false;
+        _fgMicOn = false;
+        _status = 'Background service stopped.';
       });
       return;
     }
     final mic = await Permission.microphone.request();
     if (!mic.isGranted) return;
-    await JarvisForeground.start();
-    await _wake.setEnabled(true, onWake: _onHeyJarvis);
+    await JarvisFgService.start(micOn: true);
     setState(() {
-      _backgroundOn = true;
-      _status = 'Background ON — say "Hey Jarvis" (1 min idle = sleep). Keep app in recent apps.';
+      _fgRunning = true;
+      _fgMicOn = true;
+      _status = 'JARVIS in notification — Mic ON. Use Mic OFF or Close (X) there.';
     });
   }
 
-  Future<void> _onHeyJarvis() async {
+  Future<void> _onHeyJarvisFromBackground() async {
     if (_busy || _recording) return;
-    await JarvisForeground.stop();
     await _tts.speak('Yes sir?');
     if (mounted) setState(() => _status = 'Hey Jarvis — listening…');
     await _startAutoListen();
-    if (_backgroundOn) {
-      await JarvisForeground.start();
-      await _wake.setEnabled(true, onWake: _onHeyJarvis);
-    }
-    _wake.markCommandDone();
   }
 
   Future<void> _startAutoListen() async {
@@ -360,13 +398,16 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         backgroundColor: const Color(0xFF001828),
         actions: [
           IconButton(
-            tooltip: _backgroundOn ? 'Background listening ON' : 'Hey Jarvis background',
-            icon: Icon(_backgroundOn ? Icons.hearing : Icons.hearing_disabled),
-            color: _backgroundOn ? const Color(0xFF00FF88) : null,
-            onPressed: _toggleBackground,
+            tooltip: _fgRunning
+                ? 'Background ON — tap notification Mic/Close'
+                : 'Start background (notification bar)',
+            icon: Icon(
+              _fgRunning ? Icons.notifications_active : Icons.notifications_off_outlined,
+            ),
+            color: _fgRunning ? const Color(0xFF00FF88) : null,
+            onPressed: _toggleForeground,
           ),
           IconButton(
-            tooltip: 'Google sign-in',
             icon: const Icon(Icons.login),
             onPressed: _openGoogleAuth,
           ),

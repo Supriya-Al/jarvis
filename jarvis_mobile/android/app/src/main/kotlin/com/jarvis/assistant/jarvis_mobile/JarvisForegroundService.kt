@@ -1,0 +1,240 @@
+package com.jarvis.assistant.jarvis_mobile
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.core.app.NotificationCompat
+
+/**
+ * Screen-recorder style foreground service: persistent notification,
+ * mic on/off, X to stop. Mic ON = listening for "Hey Jarvis".
+ */
+class JarvisForegroundService : Service() {
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var listening = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        running = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopListening()
+                running = false
+                micEnabled = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                JarvisEventBridge.send("stopped")
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_MIC -> {
+                micEnabled = !micEnabled
+                if (micEnabled) startListening() else stopListening()
+                JarvisEventBridge.send(if (micEnabled) "mic_on" else "mic_off")
+            }
+            ACTION_START -> {
+                micEnabled = intent.getBooleanExtra(EXTRA_MIC_ON, false)
+                if (micEnabled) startListening()
+            }
+        }
+        val notification = buildNotification()
+        startForeground(NOTIF_ID, notification)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        stopListening()
+        running = false
+        micEnabled = false
+        super.onDestroy()
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "JARVIS Assistant",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Background voice — mic on/off from notification"
+                setShowBadge(false)
+            }
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openApp = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val toggleMic = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, JarvisForegroundService::class.java).apply { action = ACTION_TOGGLE_MIC },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stop = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, JarvisForegroundService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (micEnabled) "JARVIS — Mic ON (listening)" else "JARVIS — Mic OFF"
+        val text = if (micEnabled) {
+            "Say \"Hey Jarvis\" then your command"
+        } else {
+            "Tap mic in notification to turn listening on"
+        }
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp)
+            .addAction(
+                android.R.drawable.ic_btn_speak_now,
+                if (micEnabled) "Mic OFF" else "Mic ON",
+                toggleMic
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Close",
+                stop
+            )
+            .build()
+    }
+
+    private fun updateNotification() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification())
+    }
+
+    private fun startListening() {
+        if (listening) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            micEnabled = false
+            updateNotification()
+            return
+        }
+        stopListening()
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(recognitionListener)
+        }
+        listening = true
+        startSpeechCycle()
+        updateNotification()
+    }
+
+    private fun stopListening() {
+        listening = false
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+        updateNotification()
+    }
+
+    private fun startSpeechCycle() {
+        if (!listening || !micEnabled) return
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+        }
+        try {
+            speechRecognizer?.startListening(intent)
+        } catch (_: Exception) {
+            scheduleRestart(800)
+        }
+    }
+
+    private fun scheduleRestart(delayMs: Long) {
+        android.os.Handler(mainLooper).postDelayed({
+            if (listening && micEnabled) startSpeechCycle()
+        }, delayMs)
+    }
+
+    private val recognitionListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+
+        override fun onError(error: Int) {
+            if (listening && micEnabled) scheduleRestart(600)
+        }
+
+        override fun onResults(results: Bundle?) {
+            handleResults(results)
+            if (listening && micEnabled) scheduleRestart(300)
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            handleResults(partialResults)
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+    }
+
+    private fun handleResults(bundle: Bundle?) {
+        val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
+        for (raw in list) {
+            val t = raw.lowercase()
+            if (t.contains("hey jarvis") || t.contains("hay jarvis") || t.contains("hello jarvis")) {
+                JarvisEventBridge.send("wake")
+                val launch = Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(EXTRA_WAKE, true)
+                }
+                startActivity(launch)
+                return
+            }
+        }
+    }
+
+    companion object {
+        const val CHANNEL_ID = "jarvis_fg_v2"
+        const val NOTIF_ID = 61002
+        const val ACTION_START = "com.jarvis.assistant.FG_START"
+        const val ACTION_STOP = "com.jarvis.assistant.FG_STOP"
+        const val ACTION_TOGGLE_MIC = "com.jarvis.assistant.FG_TOGGLE_MIC"
+        const val EXTRA_MIC_ON = "mic_on"
+        const val EXTRA_WAKE = "wake_word"
+
+        @Volatile var running = false
+
+        @Volatile var micEnabled = false
+    }
+}

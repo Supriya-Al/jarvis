@@ -1,7 +1,7 @@
 name: jarvis_mobile
 description: JARVIS mobile — voice, RFQ, open apps; backend on Render.
 publish_to: 'none'
-version: 1.0.3+4
+version: 1.0.4+5
 
 environment:
   sdk: ^3.10.0
@@ -20,8 +20,6 @@ dependencies:
   path_provider: ^2.1.5
   flutter_contacts: ^1.1.9+2
   app_links: ^6.3.2
-  speech_to_text: ^7.0.0
-  flutter_foreground_task: ^8.14.0
 
 dev_dependencies:
   flutter_test:

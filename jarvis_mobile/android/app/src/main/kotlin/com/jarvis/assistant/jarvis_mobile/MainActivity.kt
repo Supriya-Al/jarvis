@@ -2,38 +2,94 @@ package com.jarvis.assistant.jarvis_mobile
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
-    private val channelName = "com.jarvis.assistant/app_launcher"
+    private val launcherChannel = "com.jarvis.assistant/app_launcher"
+    private val foregroundChannel = "com.jarvis.assistant/foreground"
+    private val foregroundEvents = "com.jarvis.assistant/foreground_events"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "isInstalled" -> {
-                    val pkg = call.argument<String>("package")
-                    if (pkg.isNullOrBlank()) {
-                        result.success(false)
-                    } else {
-                        result.success(isInstalled(pkg))
-                    }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, foregroundEvents)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    JarvisEventBridge.setSink(events)
                 }
-                "openPackage" -> {
-                    val pkg = call.argument<String>("package")
-                    if (pkg.isNullOrBlank()) {
-                        result.success(false)
-                    } else {
-                        result.success(openPackage(pkg))
-                    }
+                override fun onCancel(arguments: Any?) {
+                    JarvisEventBridge.setSink(null)
                 }
-                "openCamera" -> result.success(openCamera())
-                else -> result.notImplemented()
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, foregroundChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        val micOn = call.argument<Boolean>("micOn") ?: false
+                        startForegroundService(micOn)
+                        result.success(true)
+                    }
+                    "stop" -> {
+                        stopForegroundService()
+                        result.success(true)
+                    }
+                    "toggleMic" -> {
+                        val intent = Intent(this, JarvisForegroundService::class.java).apply {
+                            action = JarvisForegroundService.ACTION_TOGGLE_MIC
+                        }
+                        ContextCompat.startForegroundService(this, intent)
+                        result.success(JarvisForegroundService.micEnabled)
+                    }
+                    "isRunning" -> result.success(JarvisForegroundService.running)
+                    "isMicOn" -> result.success(JarvisForegroundService.micEnabled)
+                    else -> result.notImplemented()
+                }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, launcherChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isInstalled" -> {
+                        val pkg = call.argument<String>("package")
+                        result.success(!pkg.isNullOrBlank() && isInstalled(pkg))
+                    }
+                    "openPackage" -> {
+                        val pkg = call.argument<String>("package")
+                        result.success(!pkg.isNullOrBlank() && openPackage(pkg))
+                    }
+                    "openCamera" -> result.success(openCamera())
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(JarvisForegroundService.EXTRA_WAKE, false)) {
+            JarvisEventBridge.send("wake")
         }
+    }
+
+    private fun startForegroundService(micOn: Boolean) {
+        val intent = Intent(this, JarvisForegroundService::class.java).apply {
+            action = JarvisForegroundService.ACTION_START
+            putExtra(JarvisForegroundService.EXTRA_MIC_ON, micOn)
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun stopForegroundService() {
+        val intent = Intent(this, JarvisForegroundService::class.java).apply {
+            action = JarvisForegroundService.ACTION_STOP
+        }
+        startService(intent)
     }
 
     private fun isInstalled(packageName: String): Boolean {
@@ -74,9 +130,7 @@ class MainActivity : FlutterActivity() {
             if (intent.resolveActivity(packageManager) != null) {
                 startActivity(intent)
                 true
-            } else {
-                false
-            }
+            } else false
         } catch (_: Exception) {
             false
         }
