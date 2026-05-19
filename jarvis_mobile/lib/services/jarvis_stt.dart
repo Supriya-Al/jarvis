@@ -31,13 +31,15 @@ class JarvisStt {
   static const int _tickMs = 80;
   static const int _minSpeechMs = 350;
 
-  // After you stop speaking: wait 5s of silence, then process (no short total cap).
-  static const int _silenceAfterSpeechMs = 5000;
-  static const int _maxTotalMs = 45000;
+  // Stop ~1.2s after you finish speaking; cap if mic hears nothing useful.
+  static const int _silenceAfterSpeechMs = 1200;
+  static const int _maxTotalMs = 20000;
+  static const int _noSpeechTimeoutMs = 8000;
 
   bool get isRecording => _recording;
   int _speechAccum = 0;
   int _silenceAccum = 0;
+  int _noSpeechAccum = 0;
   bool _heardSpeech = false;
 
   Future<bool> get isAvailable async {
@@ -64,6 +66,7 @@ class JarvisStt {
     _heardSpeech = false;
     _speechAccum = 0;
     _silenceAccum = 0;
+    _noSpeechAccum = 0;
 
     final dir = await getTemporaryDirectory();
     _path = '${dir.path}/jarvis_${DateTime.now().millisecondsSinceEpoch}.m4a';
@@ -79,9 +82,15 @@ class JarvisStt {
         _heardSpeech = true;
         _speechAccum += _tickMs;
         _silenceAccum = 0;
+        _noSpeechAccum = 0;
       } else if (_heardSpeech && db < _silenceDb) {
         _silenceAccum += _tickMs;
         if (_speechAccum >= _minSpeechMs && _silenceAccum >= _silenceAfterSpeechMs) {
+          _triggerAutoStop();
+        }
+      } else if (!_heardSpeech) {
+        _noSpeechAccum += _tickMs;
+        if (_noSpeechAccum >= _noSpeechTimeoutMs) {
           _triggerAutoStop();
         }
       }

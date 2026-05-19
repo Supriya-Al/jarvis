@@ -93,14 +93,36 @@ class AppLauncher {
 
   static List<String>? packagesFor(String appKey) => _aliases[appKey];
 
+  /// Strip Tamil/noise so "open google chrome. [tamil...]" still opens Chrome.
+  static String normalizeOpenCommand(String raw) {
+    var t = raw.trim();
+    final open = RegExp(
+      r'(?:hey\s+jarvis[,\s]*)?(open|launch|start)\s+(.+)$',
+      caseSensitive: false,
+    );
+    final m = open.firstMatch(t);
+    if (m != null) {
+      final verb = m.group(1)!;
+      var rest = m.group(2)!.trim();
+      rest = rest.split(RegExp(r'[.,!?;]')).first.trim();
+      rest = rest.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').trim();
+      rest = rest.replaceAll(RegExp(r'\s+'), ' ');
+      return '$verb $rest'.trim();
+    }
+    return t.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
   static String? matchAppName(String phrase) {
-    final t = phrase.toLowerCase().trim();
+    final t = normalizeOpenCommand(phrase).toLowerCase().trim();
     final open = RegExp(
       r'(?:hey\s+jarvis[,\s]*)?(?:open|launch|start)\s+(.+)$',
       caseSensitive: false,
     );
     final m = open.firstMatch(t);
     var target = (m?.group(1) ?? t).trim();
+    target = target.split(RegExp(r'[.,!?;]')).first.trim();
+    target = target.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').trim();
+    target = target.replaceAll(RegExp(r'\s+'), ' ');
     target = target.replaceAll(RegExp(r'\s+app$'), '').trim();
     if (target.isEmpty) return null;
 
@@ -117,9 +139,15 @@ class AppLauncher {
     if (target == 'camera' || target.contains('camera')) return 'camera';
     final keys = _aliases.keys.toList()..sort((a, b) => b.length.compareTo(a.length));
     for (final key in keys) {
-      if (target == key || target.startsWith('$key ')) return key;
+      if (target == key) return key;
+      if (target.startsWith(key)) {
+        final rest = target.substring(key.length);
+        if (rest.isEmpty || rest.startsWith(' ') || rest.startsWith('.') || rest.startsWith(',')) {
+          return key;
+        }
+      }
     }
-    return target;
+    return null;
   }
 
   static _LaunchTask? parseTask(String raw) {
@@ -172,8 +200,9 @@ class AppLauncher {
   }
 
   static Future<String> openByVoice(String raw) async {
-    final task = parseTask(raw);
-    final appKey = task?.appKey ?? matchAppName(raw);
+    final cleaned = normalizeOpenCommand(raw);
+    final task = parseTask(cleaned);
+    final appKey = task?.appKey ?? matchAppName(cleaned);
 
     if (appKey == null) {
       return 'Could not understand which app to open, sir.';

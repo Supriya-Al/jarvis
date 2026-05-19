@@ -308,7 +308,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     setState(() {
       _recording = true;
       _busy = false;
-      _status = 'Listening… (5 sec silence after you speak, then process)';
+      _status = 'Listening… (stops when you finish speaking)';
     });
     await _stt.startRecordingWithAutoStop(
       mode: SttListenMode.wake,
@@ -371,6 +371,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   }
 
   Future<void> _handleVoiceCommand(String phrase) async {
+    phrase = AppLauncher.normalizeOpenCommand(phrase);
     final lower = phrase.toLowerCase();
 
     if (WhatsAppVoice.isSendCommand(lower)) {
