@@ -361,7 +361,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
 
   bool _isOpenAppCommand(String lower) {
     if (WhatsAppVoice.isSendCommand(lower)) return false;
-    if (AppTaskVoice.hasOpenAndTask(lower)) return false;
+    if (AppTaskVoice.shouldHandleOpenAndTask(lower)) return false;
     if (!RegExp(r'\b(open|launch|start)\b').hasMatch(lower)) return false;
     if (RegExp(r'\b(and go to|and visit|and navigate|and search)\b').hasMatch(lower)) {
       return true;
@@ -386,8 +386,8 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       return;
     }
 
-    if (AppTaskVoice.hasOpenAndTask(lower)) {
-      setState(() => _status = 'Opening app and running task…');
+    if (AppTaskVoice.shouldHandleOpenAndTask(lower)) {
+      setState(() => _status = 'Running task…');
       final msg = await AppTaskVoice.execute(phrase);
       setState(() {
         _busy = false;

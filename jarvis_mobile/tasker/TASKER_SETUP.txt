@@ -1,0 +1,46 @@
+JARVIS + Tasker + AutoInput setup (optional — for tap/type/search inside apps)
+================================================================================
+
+Your existing JARVIS flows are unchanged:
+- Tap mic → listen → process (same timing)
+- "Open Chrome" / "Open alibaba.com" / any app name (same app search)
+- Email, RFQ, web chat (same WebView)
+
+Tasker is ONLY used when you say complex UI actions (click, type, login) and
+Tasker is installed with the tasks below.
+
+STEP 1 — Install
+----------------
+- Tasker (Play Store)
+- AutoInput plugin (Play Store)
+
+STEP 2 — Tasker settings
+------------------------
+Tasker → ☰ → Preferences → Misc → Allow External Access = ON
+
+STEP 3 — Create these tasks (exact names)
+---------------------------------------
+1) Jarvis_Run_Sequence
+   - Trigger: none (called from JARVIS app)
+   - Actions: AutoInput based on variables:
+     %command  %text  %label  %query  %app
+   - Example: If %query set → focus search field, type %query, press search
+
+2) Jarvis_AutoInput_Search
+   - Type %query into focused field, press Enter/Search
+
+3) Jarvis_AutoInput_Type
+   - Type %text
+
+4) Jarvis_AutoInput_Click
+   - Click text matching %label
+
+5) Jarvis_Open_URL
+   - Open %url in browser or %app if set
+
+STEP 4 — Test
+-------------
+Say in JARVIS: "Open Flipkart and click search"
+(Requires Tasker tasks above; otherwise JARVIS only opens the app.)
+
+WhatsApp / call / SMS / open+website do NOT need Tasker.

@@ -1,8 +1,7 @@
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_launcher.dart';
-import 'jarvis_automation.dart';
-import 'native_launcher.dart';
+import 'tasker_bridge.dart';
 import 'whatsapp_voice.dart';
 
 /// "Open [app] and [do task]" — WhatsApp messages, calls, search, then Tasker for UI.
@@ -12,8 +11,13 @@ class AppTaskVoice {
     caseSensitive: false,
   );
 
-  static bool hasOpenAndTask(String phrase) {
-    return _openAnd.hasMatch(phrase.trim());
+  /// Only message / call / SMS — does NOT take over simple open+URL or search (AppLauncher keeps those).
+  static bool shouldHandleOpenAndTask(String phrase) {
+    final p = _parse(phrase);
+    if (p == null) return false;
+    return p.kind == _Kind.whatsappMessage ||
+        p.kind == _Kind.phoneCall ||
+        p.kind == _Kind.sms;
   }
 
   static Future<String> execute(String phrase) async {
@@ -33,14 +37,36 @@ class AppTaskVoice {
       case _Kind.sms:
         return _smsContact(parsed.contact!, parsed.message ?? '');
       case _Kind.searchInApp:
-        return _openAppThenSearch(parsed.appKey!, parsed.query!);
       case _Kind.openUrlInApp:
-        return AppLauncher.openByVoice(
-          'open ${parsed.appKey} and go to ${parsed.url}',
-        );
       case _Kind.generic:
-        return _openAppThenAutomate(phrase, parsed);
+        return AppLauncher.openByVoice(phrase);
     }
+  }
+
+  /// Tasker + AutoInput for UI steps (only when Tasker is installed). Does not change listen/STT.
+  static Future<String> runTaskerUiStep({
+    required String appKey,
+    required String instruction,
+    String? text,
+    String? label,
+    String? query,
+  }) async {
+    if (!await TaskerBridge.isTaskerInstalled()) {
+      return 'Install Tasker and enable External Access for UI tasks, sir.';
+    }
+    final ok = await TaskerBridge.runTask(
+      TaskerBridge.taskSequence,
+      vars: {
+        'command': instruction,
+        'app': appKey,
+        if (text != null) 'text': text,
+        if (label != null) 'label': label,
+        if (query != null) 'query': query,
+      },
+    );
+    return ok
+        ? 'Running UI task in $appKey via Tasker, sir.'
+        : 'Tasker task failed. Create "${TaskerBridge.taskSequence}" in Tasker, sir.';
   }
 
   static _Parsed? _parse(String phrase) {
@@ -210,50 +236,6 @@ class AppTaskVoice {
     return 'Could not open Messages, sir.';
   }
 
-  static Future<String> _openAppFirst(String appKey) async {
-    final pkgs = AppLauncher.packagesFor(appKey);
-    if (pkgs != null && await NativeLauncher.openFirst(pkgs)) {
-      return '';
-    }
-    final r = await NativeLauncher.openAppByName(appKey);
-    if (r.opened) return '';
-    return 'Could not open $appKey. ';
-  }
-
-  static Future<String> _openAppThenSearch(String appKey, String query) async {
-    final prefix = await _openAppFirst(appKey);
-    if (prefix.isNotEmpty) return prefix;
-    await Future<void>.delayed(const Duration(milliseconds: 1200));
-    final url = AppLauncher.resolveUrl(query, isSearch: true);
-    final pkgs = AppLauncher.packagesFor(appKey);
-    if (pkgs != null) {
-      for (final pkg in pkgs) {
-        if (await NativeLauncher.openUrlInApp(pkg, url)) {
-          return 'Opening $appKey and searching for $query, sir.';
-        }
-      }
-    }
-    if (await canLaunchUrl(Uri.parse(url))) {
-      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-      return 'Searching for $query, sir.';
-    }
-    return 'Opened $appKey. Search may need a manual step, sir.';
-  }
-
-  static Future<String> _openAppThenAutomate(String phrase, _Parsed parsed) async {
-    final prefix = await _openAppFirst(parsed.appKey!);
-    if (prefix.isNotEmpty) return prefix;
-    await Future<void>.delayed(const Duration(milliseconds: 1500));
-    final automation = JarvisAutomation();
-    try {
-      final tail = await automation.executeFromVoice(
-        '${parsed.taskText} in ${parsed.appKey}',
-      );
-      return 'Opened ${parsed.appKey}. $tail';
-    } finally {
-      automation.dispose();
-    }
-  }
 }
 
 enum _Kind {
