@@ -14,6 +14,11 @@ const { EdgeTTS } = require('node-edge-tts');
 
 const app = express();
 
+/** Render health check — must respond fast (before heavy boot work). */
+app.get('/health', (req, res) => {
+  res.status(200).type('text/plain').send('ok');
+});
+
 /** Read Gemini key from env; strip quotes/whitespace users paste in Render dashboard. */
 function getGeminiApiKey() {
   const raw = process.env.GEMINI_API_KEY || '';
@@ -1830,12 +1835,13 @@ async function callGeminiJsonForRfq(userMessage, systemPrompt) {
 // START SERVER
 // ─────────────────────────────────────────────
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 
-app.listen(PORT, () => {
+app.listen(PORT, HOST, () => {
   const tok = readStoredTokens();
   console.log('\n🟢 JARVIS ONLINE');
-  console.log(`🌐 Running on http://localhost:${PORT}`);
+  console.log(`🌐 Listening on ${HOST}:${PORT}`);
   if (process.env.RENDER) console.log('☁️  Render detected — use GOOGLE_TOKEN_JSON env for persistent Google auth');
   console.log('🔗 OAuth redirect URI:', getRedirectUri());
   console.log(geminiKey ? '🤖 Gemini AI Ready' : '⚠️ Gemini AI OFF — set GEMINI_API_KEY on Render and redeploy');
