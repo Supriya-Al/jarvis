@@ -38,9 +38,39 @@ STEP 3 — Create these tasks (exact names)
 5) Jarvis_Open_URL
    - Open %url in browser or %app if set
 
+6) Jarvis_App_Login  (for "open Alibaba app and login")
+   - Variables from JARVIS: %app %email %password %command %login_method
+   - Suggested actions (adjust per app):
+     a) Wait 1s
+     b) AutoInput → Click "Sign in" / "Log in" / "Email"
+     c) AutoInput → Write %email → Next
+     d) AutoInput → Write %password → Sign in
+
+7) Jarvis_App_Register  (for "open Alibaba app and register")
+   - Variables: %app %email %password %command (register_email)
+   - JARVIS generates %password and saves it on the phone (encrypted).
+   - Suggested actions (Alibaba-style — you must match your screen):
+     a) Wait 1s
+     b) Click "Sign up" / "Register" / "Create account"
+     c) Click "Continue with Email" if shown
+     d) Write %email
+     e) Write %password (and confirm password field if separate)
+     f) Accept terms checkbox if required
+     g) Click "Register" / "Sign up"
+   - OTP / SMS / email code / captcha: you complete manually (Android blocks bots here).
+
+LIMIT — not 100% automatic:
+   Alibaba and similar apps almost always require OTP, captcha, or email verification.
+   JARVIS fills email + password; you finish OTP when prompted.
+
 STEP 4 — Test
 -------------
 Say in JARVIS: "Open Flipkart and click search"
 (Requires Tasker tasks above; otherwise JARVIS only opens the app.)
 
 WhatsApp / call / SMS / open+website do NOT need Tasker.
+
+Voice account test:
+  1) Email is in jarvis_mobile/lib/login_config.dart
+  2) Create Jarvis_App_Register + Jarvis_App_Login in Tasker
+  3) Say: "Open Alibaba app and register" or "... and login"

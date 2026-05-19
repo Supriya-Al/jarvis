@@ -40,4 +40,10 @@ class TaskerBridge {
   static const taskClickText = 'Jarvis_AutoInput_Click';
   static const taskSearch = 'Jarvis_AutoInput_Search';
   static const taskSequence = 'Jarvis_Run_Sequence';
+
+  /// Email/password UI login (vars: %email %password %app %command).
+  static const taskAppLogin = 'Jarvis_App_Login';
+
+  /// New account signup (vars: %email %password %app %command).
+  static const taskAppRegister = 'Jarvis_App_Register';
 }

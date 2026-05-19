@@ -14,6 +14,10 @@ class JarvisAutomation {
   final http.Client _client;
 
   static bool needsAutomation(String lower) {
+    if (RegExp(r'\band\s+(?:log\s*in|sign\s*in)\b').hasMatch(lower)) return false;
+    if (RegExp(r'\band\s+(?:register|sign\s*up|create\s+(?:an?\s+)?account)\b').hasMatch(lower)) {
+      return false;
+    }
     if (RegExp(r'\bopen\s+.+\s+and\s+').hasMatch(lower)) return false;
     if (RegExp(r'\b(click|tap|type|scroll|select|press|swipe|login|sign in|add to cart|checkout|submit)\b')
         .hasMatch(lower)) {
