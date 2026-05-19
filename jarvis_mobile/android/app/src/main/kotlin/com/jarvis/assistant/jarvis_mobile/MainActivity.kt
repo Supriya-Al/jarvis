@@ -1,10 +1,12 @@
 package com.jarvis.assistant.jarvis_mobile
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -93,6 +95,23 @@ class MainActivity : FlutterActivity() {
                         } else {
                             result.success(hashMapOf("opened" to false))
                         }
+                    }
+                    "placeCall" -> {
+                        val phone = call.argument<String>("phone") ?: ""
+                        result.success(placeCall(phone))
+                    }
+                    "sendWhatsApp" -> {
+                        val phone = call.argument<String>("phone") ?: ""
+                        val text = call.argument<String>("text") ?: ""
+                        val autoSend = call.argument<Boolean>("autoSend") ?: true
+                        result.success(sendWhatsApp(phone, text, autoSend))
+                    }
+                    "isAccessibilityEnabled" -> {
+                        result.success(JarvisAccessibilityHelper.isEnabled(this))
+                    }
+                    "openAccessibilitySettings" -> {
+                        JarvisAccessibilityHelper.openSettings(this)
+                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -183,6 +202,56 @@ class MainActivity : FlutterActivity() {
                     false
                 }
             }
+            false
+        }
+    }
+
+    private fun placeCall(phone: String): Boolean {
+        val normalized = phone.replace(Regex("[^+0-9]"), "")
+        if (normalized.length < 8) return false
+        val uri = Uri.parse("tel:$normalized")
+        val canCall = ActivityCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        val action = if (canCall) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        return try {
+            val intent = Intent(action, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun sendWhatsApp(phone: String, text: String, autoSend: Boolean): Boolean {
+        val digits = phone.replace(Regex("[^0-9]"), "")
+        if (digits.length < 10) return false
+        val pkg = when {
+            isInstalled("com.whatsapp") -> "com.whatsapp"
+            isInstalled("com.whatsapp.w4b") -> "com.whatsapp.w4b"
+            else -> null
+        } ?: return false
+
+        if (autoSend && JarvisAccessibilityHelper.isEnabled(this)) {
+            JarvisAccessibilityService.armWhatsAppSend()
+        }
+
+        val uri = Uri.parse(
+            if (text.isBlank()) "https://wa.me/$digits"
+            else "https://wa.me/$digits?text=${Uri.encode(text)}"
+        )
+        val view = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setPackage(pkg)
+        }
+        return try {
+            startActivity(view)
+            true
+        } catch (_: Exception) {
+            JarvisAccessibilityService.disarm()
             false
         }
     }

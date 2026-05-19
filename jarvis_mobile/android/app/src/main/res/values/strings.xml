@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="jarvis_accessibility_description">Lets JARVIS tap Send in WhatsApp after voice messages. Required once for automatic WhatsApp send.</string>
+</resources>

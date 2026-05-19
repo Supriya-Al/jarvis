@@ -53,6 +53,47 @@ class NativeLauncher {
     }
   }
 
+  /// Places a phone call directly (needs CALL_PHONE permission; else opens dialer).
+  static Future<bool> placeCall(String phone) async {
+    try {
+      return await _channel.invokeMethod<bool>('placeCall', {'phone': phone}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens WhatsApp chat; taps Send when accessibility service is enabled.
+  static Future<bool> sendWhatsApp({
+    required String phone,
+    required String text,
+    bool autoSend = true,
+  }) async {
+    try {
+      return await _channel.invokeMethod<bool>('sendWhatsApp', {
+            'phone': phone,
+            'text': text,
+            'autoSend': autoSend,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> isAccessibilityEnabled() async {
+    try {
+      return await _channel.invokeMethod<bool>('isAccessibilityEnabled') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> openAccessibilitySettings() async {
+    try {
+      await _channel.invokeMethod<void>('openAccessibilitySettings');
+    } catch (_) {}
+  }
+
   /// Open a URL inside a specific app (e.g. Chrome → alibaba.com).
   static Future<bool> openUrlInApp(String package, String url) async {
     try {

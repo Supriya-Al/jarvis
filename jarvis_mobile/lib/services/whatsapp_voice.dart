@@ -1,6 +1,7 @@
 import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:url_launcher/url_launcher.dart';
+
+import 'native_launcher.dart';
 
 /// "Send message to contact on WhatsApp" — opens chat with text pre-filled.
 class WhatsAppVoice {
@@ -93,20 +94,27 @@ class WhatsAppVoice {
       return 'Invalid phone number for $contact, sir.';
     }
 
-    final uri = Uri.parse(
-      message.isEmpty
-          ? 'https://wa.me/$digits'
-          : 'https://wa.me/$digits?text=${Uri.encodeComponent(message)}',
-    );
+    if (message.isNotEmpty) {
+      final a11y = await NativeLauncher.isAccessibilityEnabled();
+      if (!a11y) {
+        await NativeLauncher.openAccessibilitySettings();
+        return 'Enable JARVIS in Accessibility settings once, then send again — '
+            'after that messages send automatically, sir.';
+      }
+    }
 
-    final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    final ok = await NativeLauncher.sendWhatsApp(
+      phone: digits,
+      text: message,
+      autoSend: message.isNotEmpty,
+    );
     if (!ok) {
       return 'Could not open WhatsApp, sir.';
     }
     if (message.isEmpty) {
       return 'WhatsApp opened to $contact, sir.';
     }
-    return 'WhatsApp opened to $contact with your message — tap Send, sir.';
+    return 'Message sent to $contact on WhatsApp, sir.';
   }
 
   static Future<String?> findPhoneForName(String nameQuery) async {
