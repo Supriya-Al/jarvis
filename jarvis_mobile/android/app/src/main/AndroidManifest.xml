@@ -70,5 +70,7 @@
         <package android:name="com.truecaller"/>
         <package android:name="com.spotify.music"/>
         <package android:name="com.snapchat.android"/>
+        <package android:name="net.dinglisch.android.taskerm"/>
+        <package android:name="com.joaomgcd.autoinput"/>
     </queries>
 </manifest>

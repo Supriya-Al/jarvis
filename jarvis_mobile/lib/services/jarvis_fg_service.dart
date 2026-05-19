@@ -33,4 +33,17 @@ class JarvisFgService {
   static Future<bool> isMicOn() async {
     return await _method.invokeMethod<bool>('isMicOn') ?? false;
   }
+
+  /// Free the mic for Gemini cloud STT (avoids clash with wake-word recognizer).
+  static Future<void> pauseMic() async {
+    try {
+      await _method.invokeMethod<void>('pauseMic');
+    } catch (_) {}
+  }
+
+  static Future<void> resumeMic() async {
+    try {
+      await _method.invokeMethod<void>('resumeMic');
+    } catch (_) {}
+  }
 }

@@ -669,6 +669,77 @@ app.post('/api/stt/transcribe', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────
+// MOBILE AUTOMATION — Gemini → JSON → Tasker + Intents
+// ─────────────────────────────────────────────
+
+const AUTOMATION_SYSTEM_PROMPT = `You convert Android voice commands into a JSON automation plan for JARVIS mobile.
+
+Return ONLY valid JSON (no markdown):
+{
+  "summary": "short description",
+  "actions": [ ... ]
+}
+
+Allowed action types:
+1. {"type":"open_app","app":"chrome|flipkart|whatsapp|..."} — app alias only
+2. {"type":"open_url","url":"https://...","app":"chrome"} — optional app package target
+3. {"type":"wait","ms":1500} — pause between steps (500-8000)
+4. {"type":"tasker","task":"TASK_NAME","vars":{"query":"...","text":"...","label":"..."}} — UI automation via Tasker+AutoInput
+
+Standard Tasker task names (user creates these with AutoInput plugin):
+- Jarvis_Open_URL — vars: url, app (optional)
+- Jarvis_AutoInput_Search — vars: query, package (optional)
+- Jarvis_AutoInput_Type — vars: text
+- Jarvis_AutoInput_Click — vars: label (visible text to tap)
+- Jarvis_Run_Sequence — vars: command (full instruction), query, text, label
+
+Rules:
+- Simple "open X and go to website Y": use open_app then open_url (no tasker unless search/click/type needed).
+- "search for Z in/on app": open_app, open_url if needed, wait, tasker Jarvis_AutoInput_Search with query.
+- "click/tap/type": use tasker with appropriate task and vars.
+- Use real https URLs (alibaba.com → https://www.alibaba.com).
+- Max 12 actions. Prefer intents for open/navigate; Tasker only for UI interaction.`;
+
+app.post('/api/jarvis/automation-plan', async (req, res) => {
+  try {
+    const command = String(req.body?.command || '').trim();
+    if (!command) return res.status(400).json({ error: 'Missing command' });
+
+    const key = getGeminiApiKey();
+    if (!key) return res.status(502).json({ error: 'GEMINI_API_KEY not configured' });
+
+    const raw = await callGemini(command, AUTOMATION_SYSTEM_PROMPT, {
+      temperature: 0.2,
+      maxOutputTokens: 2048
+    });
+
+    if (!raw || raw === 'AI service error') {
+      return res.status(502).json({ error: 'Gemini automation plan failed' });
+    }
+
+    let jsonStr = raw.trim();
+    const fence = jsonStr.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (fence) jsonStr = fence[1].trim();
+    const objMatch = jsonStr.match(/\{[\s\S]*\}/);
+    if (objMatch) jsonStr = objMatch[0];
+
+    const plan = JSON.parse(jsonStr);
+    if (!Array.isArray(plan.actions)) {
+      return res.status(502).json({ error: 'Invalid plan: missing actions array' });
+    }
+
+    res.json({
+      summary: plan.summary || command,
+      actions: plan.actions,
+      provider: 'gemini'
+    });
+  } catch (e) {
+    console.error('[automation-plan]', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ─────────────────────────────────────────────
 // MICROSOFT EDGE TTS — FREE, NO API KEY
 // ─────────────────────────────────────────────
 
@@ -1289,8 +1360,10 @@ GENERAL KNOWLEDGE (important):
 - Do NOT refuse general questions by saying you only have access to provided context. The context supplements you; it does not limit general knowledge answers.
 - For current events and "latest" news, prefer GOOGLE WEB SEARCH snippets when present; otherwise give a helpful answer and note if information may not be the very latest.
 
-When the user asks to SEND an email (in English, Tamil, or mixed), return ONLY this JSON (no other text):
+When the user asks to SEND an email (in English, Tamil, or mixed), return ONLY this JSON (no other text) — never ask "Subject, please" in plain text:
 {"action":"send_email","to":"CONTACT NAME ONLY (preferred) — e.g. Krishna, Vlog Master, John Smith. Do NOT put email addresses in \"to\" unless the user has no name and only gave an email.","subject":"SUBJECT","body":"BODY","confirmation":"SHORT CONFIRMATION IN THE USER'S LANGUAGE"}
+
+If the user only names a recipient without subject/body, still return send_email JSON: use subject "Message" and body "Hello" (or infer subject/body from anything they said). The user confirms before send.
 
 IMPORTANT — EMAIL RECIPIENT (safe mode):
 - PREFER the person's name in "to" (as in Google Contacts / Gmail). The server looks up their email via People API and the user must confirm name + email before anything is sent.

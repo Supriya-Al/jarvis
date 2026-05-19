@@ -2,12 +2,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'native_launcher.dart';
 
-/// Voice "open X" — uses native PackageManager (no chooser sheet).
+/// Voice "open X", "open X and go to Y", search in app, etc.
 class AppLauncher {
   static const Map<String, List<String>> _aliases = {
     'gallery': ['com.google.android.apps.photos', 'com.sec.android.gallery3d'],
     'photos': ['com.google.android.apps.photos'],
     'chrome': ['com.android.chrome', 'com.chrome.beta', 'com.chrome.dev'],
+    'google chrome': ['com.android.chrome', 'com.chrome.beta', 'com.chrome.dev'],
     'browser': ['com.android.chrome'],
     'whatsapp': ['com.whatsapp', 'com.whatsapp.w4b'],
     'gmail': ['com.google.android.gm'],
@@ -61,6 +62,37 @@ class AppLauncher {
     'jarvis': ['com.jarvis.assistant.jarvis_mobile'],
   };
 
+  static const Map<String, String> _knownSites = {
+    'alibaba': 'https://www.alibaba.com',
+    'amazon': 'https://www.amazon.in',
+    'flipkart': 'https://www.flipkart.com',
+    'google': 'https://www.google.com',
+    'youtube': 'https://www.youtube.com',
+    'facebook': 'https://www.facebook.com',
+    'instagram': 'https://www.instagram.com',
+    'linkedin': 'https://www.linkedin.com',
+    'twitter': 'https://twitter.com',
+    'x': 'https://twitter.com',
+    'whatsapp': 'https://web.whatsapp.com',
+    'indiamart': 'https://www.indiamart.com',
+    'made in china': 'https://www.made-in-china.com',
+    'made-in-china': 'https://www.made-in-china.com',
+    'wikipedia': 'https://www.wikipedia.org',
+    'reddit': 'https://www.reddit.com',
+    'netflix': 'https://www.netflix.com',
+    'spotify': 'https://open.spotify.com',
+    'paytm': 'https://paytm.com',
+    'phonepe': 'https://www.phonepe.com',
+    'swiggy': 'https://www.swiggy.com',
+    'zomato': 'https://www.zomato.com',
+    'myntra': 'https://www.myntra.com',
+    'meesho': 'https://www.meesho.com',
+    'gmail': 'https://mail.google.com',
+    'outlook': 'https://outlook.live.com',
+  };
+
+  static List<String>? packagesFor(String appKey) => _aliases[appKey];
+
   static String? matchAppName(String phrase) {
     final t = phrase.toLowerCase().trim();
     final open = RegExp(
@@ -71,41 +103,126 @@ class AppLauncher {
     var target = (m?.group(1) ?? t).trim();
     target = target.replaceAll(RegExp(r'\s+app$'), '').trim();
     if (target.isEmpty) return null;
+
+    final andSplit = RegExp(r'\s+and\s+(?:go to|visit|navigate to|open|search|search for|find)\s+', caseSensitive: false);
+    if (andSplit.hasMatch(target)) {
+      target = target.split(andSplit).first.trim();
+    }
+    final commaTask = RegExp(r'\s*,\s*(?:go to|visit|open|search)\s+', caseSensitive: false);
+    if (commaTask.hasMatch(target)) {
+      target = target.split(commaTask).first.trim();
+    }
+
     if (_aliases.containsKey(target)) return target;
     if (target == 'camera' || target.contains('camera')) return 'camera';
     final keys = _aliases.keys.toList()..sort((a, b) => b.length.compareTo(a.length));
     for (final key in keys) {
-      if (target == key || target.contains(key)) return key;
+      if (target == key || target.startsWith('$key ')) return key;
     }
     return target;
   }
 
-  static Future<String> openByVoice(String raw) async {
-    final key = matchAppName(raw);
-    if (key == null) return 'Could not understand which app to open, sir.';
+  static _LaunchTask? parseTask(String raw) {
+    final t = raw.toLowerCase().trim();
+    final patterns = [
+      RegExp(
+        r'(?:open|launch|start)\s+(.+?)\s+and\s+(?:go to|visit|navigate to|open)\s+(?:the\s+)?(.+)$',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'(?:open|launch|start)\s+(.+?)\s+and\s+search(?:\s+for)?\s+(.+)$',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'(?:open|launch|start)\s+(.+?)\s+and\s+(.+)$',
+        caseSensitive: false,
+      ),
+    ];
+    for (final p in patterns) {
+      final m = p.firstMatch(t);
+      if (m == null) continue;
+      final appPart = m.group(1)!.trim();
+      final taskPart = m.group(2)!.trim();
+      if (taskPart.isEmpty) continue;
+      final appKey = matchAppName('open $appPart');
+      if (appKey == null) continue;
+      final isSearch = p.pattern.contains('search');
+      return _LaunchTask(appKey: appKey, task: taskPart, isSearch: isSearch);
+    }
+    return null;
+  }
 
-    if (key == 'camera') {
+  static String resolveUrl(String target, {bool isSearch = false}) {
+    var s = target.trim();
+    s = s.replaceAll(RegExp(r'\s+website$'), '').trim();
+    s = s.replaceAll(RegExp(r'\s+site$'), '').trim();
+    if (isSearch) {
+      return 'https://www.google.com/search?q=${Uri.encodeComponent(s)}';
+    }
+    if (RegExp(r'^https?://', caseSensitive: false).hasMatch(s)) return s;
+    if (RegExp(r'^[a-z0-9][-a-z0-9.]*\.[a-z]{2,}', caseSensitive: false).hasMatch(s)) {
+      return s.startsWith('http') ? s : 'https://$s';
+    }
+    final key = s.toLowerCase();
+    if (_knownSites.containsKey(key)) return _knownSites[key]!;
+    for (final e in _knownSites.entries) {
+      if (key.contains(e.key)) return e.value;
+    }
+    return 'https://www.google.com/search?q=${Uri.encodeComponent(s)}';
+  }
+
+  static Future<String> openByVoice(String raw) async {
+    final task = parseTask(raw);
+    final appKey = task?.appKey ?? matchAppName(raw);
+
+    if (appKey == null) {
+      return 'Could not understand which app to open, sir.';
+    }
+
+    if (appKey == 'camera') {
       final ok = await NativeLauncher.openCamera();
       return ok ? 'Opening camera, sir.' : 'Could not open camera, sir.';
     }
 
-    final pkgs = _aliases[key];
+    final pkgs = _aliases[appKey];
     if (pkgs == null) {
-      return 'App "$key" is not mapped yet, sir. Try whatsapp, instagram, flipkart, or paytm.';
+      return 'App "$appKey" is not mapped yet, sir. Try chrome, whatsapp, or flipkart.';
     }
     if (pkgs.contains('com.jarvis.assistant.jarvis_mobile')) {
       return 'JARVIS is already running, sir.';
     }
 
+    if (task != null) {
+      final url = resolveUrl(task.task, isSearch: task.isSearch);
+      for (final pkg in pkgs) {
+        if (await NativeLauncher.openUrlInApp(pkg, url)) {
+          final label = task.isSearch ? 'search in $appKey' : 'page in $appKey';
+          return 'Opening $label, sir.';
+        }
+      }
+      if (await canLaunchUrl(Uri.parse(url))) {
+        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        return 'Opened in browser, sir.';
+      }
+      return 'Could not open that link in $appKey, sir.';
+    }
+
     if (await NativeLauncher.openFirst(pkgs)) {
-      return 'Opening $key, sir.';
+      return 'Opening $appKey, sir.';
     }
 
     final market = Uri.parse('market://details?id=${pkgs.first}');
     if (await canLaunchUrl(market)) {
       await launchUrl(market, mode: LaunchMode.externalApplication);
-      return '$key is not installed. Opened Play Store, sir.';
+      return '$appKey is not installed. Opened Play Store, sir.';
     }
-    return 'Could not open $key, sir.';
+    return 'Could not open $appKey, sir.';
   }
+}
+
+class _LaunchTask {
+  const _LaunchTask({required this.appKey, required this.task, this.isSearch = false});
+  final String appKey;
+  final String task;
+  final bool isSearch;
 }

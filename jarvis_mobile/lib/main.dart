@@ -11,6 +11,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'config.dart';
 import 'services/app_launcher.dart';
+import 'services/jarvis_automation.dart';
 import 'services/jarvis_fg_service.dart';
 import 'services/jarvis_stt.dart';
 import 'services/jarvis_tts.dart';
@@ -56,6 +57,7 @@ class JarvisHomePage extends StatefulWidget {
 class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObserver {
   final JarvisStt _stt = JarvisStt();
   final JarvisTts _tts = JarvisTts();
+  final JarvisAutomation _automation = JarvisAutomation();
   final AppLinks _appLinks = AppLinks();
   late final WebViewController _web;
 
@@ -84,6 +86,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     _fgSub?.cancel();
     _stt.dispose();
     _tts.dispose();
+    _automation.dispose();
     super.dispose();
   }
 
@@ -132,7 +135,20 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _silentAuthOnly();
+      _stopForegroundForInAppUse();
       _syncForegroundState();
+    }
+  }
+
+  /// Background service off while using the app (avoids mic clash + long listen).
+  Future<void> _stopForegroundForInAppUse() async {
+    if (!_fgRunning) return;
+    await JarvisFgService.stop();
+    if (mounted) {
+      setState(() {
+        _fgRunning = false;
+        _fgMicOn = false;
+      });
     }
   }
 
@@ -279,22 +295,27 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
 
   Future<void> _onHeyJarvisFromBackground() async {
     if (_busy || _recording) return;
-    await _tts.speak('Yes sir?');
-    if (mounted) setState(() => _status = 'Hey Jarvis — listening…');
-    await _startAutoListen();
+    if (mounted) setState(() => _status = 'Hey Jarvis — speak your command…');
+    await _startAutoListen(wakeMode: true);
   }
 
-  Future<void> _startAutoListen() async {
+  Future<void> _startAutoListen({bool wakeMode = false}) async {
     if (!_voiceReady || _busy) return;
     await _tts.stop();
+    await _stopForegroundForInAppUse();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    if (!mounted) return;
     setState(() {
       _recording = true;
       _busy = false;
-      _status = 'Listening…';
+      _status = 'Listening… (5 sec silence after you speak, then process)';
     });
-    await _stt.startRecordingWithAutoStop(onAutoStop: () {
-      if (mounted && _recording) _finishRecording();
-    });
+    await _stt.startRecordingWithAutoStop(
+      mode: SttListenMode.wake,
+      onAutoStop: () {
+        if (mounted && _recording) _finishRecording();
+      },
+    );
   }
 
   Future<void> _onMicPressed() async {
@@ -316,7 +337,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     setState(() {
       _recording = false;
       _busy = true;
-      _status = 'Processing…';
+      _status = 'Transcribing with Gemini…';
     });
 
     try {
@@ -324,7 +345,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       if (text == null || text.trim().isEmpty) {
         setState(() {
           _busy = false;
-          _status = 'No speech — tap mic and try again.';
+          _status = 'Could not hear you — speak clearly after Hey Jarvis, sir.';
         });
         return;
       }
@@ -340,6 +361,9 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   bool _isOpenAppCommand(String lower) {
     if (WhatsAppVoice.isSendCommand(lower)) return false;
     if (!RegExp(r'\b(open|launch|start)\b').hasMatch(lower)) return false;
+    if (RegExp(r'\b(and go to|and visit|and navigate|and search)\b').hasMatch(lower)) {
+      return true;
+    }
     if (RegExp(r'\b(rfq|supplier|bottle|budget|quotation|sourcing)\b').hasMatch(lower)) {
       return false;
     }
@@ -359,8 +383,20 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       return;
     }
 
-    if (_isOpenAppCommand(lower)) {
+    if (_isOpenAppCommand(lower) && !JarvisAutomation.needsAutomation(lower)) {
       final msg = await AppLauncher.openByVoice(phrase);
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg);
+      return;
+    }
+
+    if (JarvisAutomation.needsAutomation(lower) ||
+        (_isOpenAppCommand(lower) && RegExp(r'\b(search|find|click|type)\b').hasMatch(lower))) {
+      setState(() => _status = 'Planning automation…');
+      final msg = await _automation.executeFromVoice(phrase);
       setState(() {
         _busy = false;
         _status = msg;

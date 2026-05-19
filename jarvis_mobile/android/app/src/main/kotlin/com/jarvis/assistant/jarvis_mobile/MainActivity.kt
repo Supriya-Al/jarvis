@@ -2,6 +2,7 @@ package com.jarvis.assistant.jarvis_mobile
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
@@ -49,6 +50,14 @@ class MainActivity : FlutterActivity() {
                     }
                     "isRunning" -> result.success(JarvisForegroundService.running)
                     "isMicOn" -> result.success(JarvisForegroundService.micEnabled)
+                    "pauseMic" -> {
+                        sendFgAction(JarvisForegroundService.ACTION_PAUSE_MIC)
+                        result.success(true)
+                    }
+                    "resumeMic" -> {
+                        sendFgAction(JarvisForegroundService.ACTION_RESUME_MIC)
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -65,6 +74,27 @@ class MainActivity : FlutterActivity() {
                         result.success(!pkg.isNullOrBlank() && openPackage(pkg))
                     }
                     "openCamera" -> result.success(openCamera())
+                    "openUrlInApp" -> {
+                        val pkg = call.argument<String>("package")
+                        val url = call.argument<String>("url")
+                        result.success(!url.isNullOrBlank() && openUrlInApp(pkg, url))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.jarvis.assistant/tasker")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isTaskerInstalled" -> result.success(TaskerBridge.isTaskerInstalled(packageManager))
+                    "isAutoInputInstalled" -> result.success(TaskerBridge.isAutoInputInstalled(packageManager))
+                    "runTask" -> {
+                        val taskName = call.argument<String>("taskName") ?: ""
+                        @Suppress("UNCHECKED_CAST")
+                        val rawVars = call.argument<Map<String, Any>>("vars") ?: emptyMap()
+                        val vars = rawVars.mapValues { it.value?.toString() ?: "" }
+                        result.success(TaskerBridge.runTask(this, taskName, vars))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -92,6 +122,11 @@ class MainActivity : FlutterActivity() {
         startService(intent)
     }
 
+    private fun sendFgAction(action: String) {
+        val intent = Intent(this, JarvisForegroundService::class.java).apply { this.action = action }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
     private fun isInstalled(packageName: String): Boolean {
         return try {
             packageManager.getPackageInfo(packageName, 0)
@@ -106,6 +141,35 @@ class MainActivity : FlutterActivity() {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         startActivity(intent)
         return true
+    }
+
+    private fun openUrlInApp(packageName: String?, url: String): Boolean {
+        val uri = try {
+            Uri.parse(url)
+        } catch (_: Exception) {
+            return false
+        }
+        val view = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!packageName.isNullOrBlank()) setPackage(packageName)
+        }
+        return try {
+            startActivity(view)
+            true
+        } catch (_: Exception) {
+            if (!packageName.isNullOrBlank()) {
+                val generic = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                return try {
+                    startActivity(generic)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            false
+        }
     }
 
     private fun openCamera(): Boolean {

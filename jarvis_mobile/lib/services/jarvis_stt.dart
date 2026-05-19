@@ -24,11 +24,16 @@ class JarvisStt {
   Timer? _maxTimer;
   VoidCallback? _onAutoStop;
 
+  SttListenMode _mode = SttListenMode.normal;
+
   static const double _speechDb = -40;
   static const double _silenceDb = -46;
-  static const int _silenceMs = 1100;
   static const int _tickMs = 80;
   static const int _minSpeechMs = 350;
+
+  // After you stop speaking: wait 5s of silence, then process (no short total cap).
+  static const int _silenceAfterSpeechMs = 5000;
+  static const int _maxTotalMs = 45000;
 
   bool get isRecording => _recording;
   int _speechAccum = 0;
@@ -48,9 +53,13 @@ class JarvisStt {
 
   Future<bool> hasMicPermission() => _recorder.hasPermission();
 
-  /// Tap mic once — stops automatically after ~1.8s silence.
-  Future<void> startRecordingWithAutoStop({required VoidCallback onAutoStop}) async {
+  /// Tap mic once — stops automatically after silence (or wake-mode caps).
+  Future<void> startRecordingWithAutoStop({
+    required VoidCallback onAutoStop,
+    SttListenMode mode = SttListenMode.normal,
+  }) async {
     if (_recording) return;
+    _mode = mode;
     _onAutoStop = onAutoStop;
     _heardSpeech = false;
     _speechAccum = 0;
@@ -72,13 +81,13 @@ class JarvisStt {
         _silenceAccum = 0;
       } else if (_heardSpeech && db < _silenceDb) {
         _silenceAccum += _tickMs;
-        if (_speechAccum >= _minSpeechMs && _silenceAccum >= _silenceMs) {
+        if (_speechAccum >= _minSpeechMs && _silenceAccum >= _silenceAfterSpeechMs) {
           _triggerAutoStop();
         }
       }
     });
 
-    _maxTimer = Timer(const Duration(seconds: 30), () {
+    _maxTimer = Timer(const Duration(milliseconds: _maxTotalMs), () {
       if (_recording) _triggerAutoStop();
     });
   }
@@ -130,6 +139,31 @@ class JarvisStt {
     }
   }
 
+  /// Reject Gemini noise tags, prompt echo, and other non-commands.
+  static String? sanitizeTranscript(String? raw) {
+    if (raw == null) return null;
+    var t = raw.trim();
+    if (t.isEmpty) return null;
+    final lower = t.toLowerCase();
+
+    if (RegExp(
+            r'^\[(unclear|no speech|vehicle sound|noise|silence|inaudible|music|background noise)\]\.?$',
+            caseSensitive: false)
+        .hasMatch(lower)) {
+      return null;
+    }
+    if (lower == 'no speech' || lower == '[no speech detected]') return null;
+    if (lower.contains('speech-to-text engine') ||
+        lower.contains('transcribe the audio verbatim') ||
+        lower.startsWith('you are a speech-to-text')) {
+      return null;
+    }
+    if (lower == 'vehicle sound detected.' || lower == 'vehicle sound detected') {
+      return null;
+    }
+    return t;
+  }
+
   Future<String?> _transcribeFile(String path, {required String lang}) async {
     final bytes = await File(path).readAsBytes();
     if (bytes.length < 500) return null;
@@ -152,7 +186,7 @@ class JarvisStt {
     }
     final data = jsonDecode(res.body) as Map<String, dynamic>;
     final t = (data['transcript'] as String? ?? '').trim();
-    return t.isEmpty ? null : t;
+    return sanitizeTranscript(t.isEmpty ? null : t);
   }
 
   Future<void> dispose() async {
@@ -161,3 +195,5 @@ class JarvisStt {
     _client.close();
   }
 }
+
+enum SttListenMode { normal, wake }

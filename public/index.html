@@ -1108,6 +1108,8 @@ const MOBILE_SR_PAUSE_MS = 3500;
 const MOBILE_SR_PAUSE_SHORT_MS = 5000;
 const MOBILE_SR_PAUSE_EMAIL_MS = 6500;
 let pendingEmailSendAction = null;
+/** Multi-turn voice email when model asks for subject/body (mobile app mic → processVoiceQuery). */
+let voiceEmailDraft = null;
 /** Gemini cloud STT (records mic → server transcribes) — much better than browser STT */
 let cloudSttAvailable = false;
 let useCloudStt = false;
@@ -1242,6 +1244,7 @@ function hideEmailSendConfirm() {
   const panel = document.getElementById('vo-email-send');
   if (panel) panel.classList.remove('show');
   pendingEmailSendAction = null;
+  voiceEmailDraft = null;
 }
 
 function fixEmailTypos(email) {
@@ -2492,8 +2495,116 @@ function rfqProgressMessage() {
   );
 }
 
+function parseEmailRecipientFromVoice(text) {
+  const t = String(text || '').trim();
+  let m = t.match(/\b(?:send|compose|write|transmit)\s+(?:an?\s+)?(?:e-?mail|mail)\s+to\s+(.+?)(?:\s+about\b|\s+with\s+subject\b|\s+saying\b|$)/i);
+  if (m) return m[1].trim();
+  m = t.match(/\b(?:e-?mail|mail)\s+to\s+(.+?)(?:\s+about\b|\s+with\s+subject\b|$)/i);
+  if (m) return m[1].trim();
+  m = t.match(/\bto\s+([a-z0-9][a-z0-9 @._-]{2,})$/i);
+  return m ? m[1].trim() : null;
+}
+
+function replyAsksEmailSubject(reply) {
+  return /\bsubject\s*,?\s*please\b|\bwhat\s+(?:is\s+)?(?:the\s+)?subject\b|\bsubject\s+line\b/i.test(String(reply || ''));
+}
+
+function replyAsksEmailBody(reply) {
+  return /\b(?:message|body)\s*,?\s*please\b|\bwhat\s+(?:is\s+)?(?:the\s+)?(?:message|body)\b/i.test(String(reply || ''));
+}
+
+async function applyVoiceToEmailPanel(text) {
+  const subInp = document.getElementById('vo-email-subject');
+  const bodyInp = document.getElementById('vo-email-body');
+  if (!subInp || !bodyInp) return false;
+  const t = String(text || '').trim();
+  if (!t) return false;
+  addMsg('user', t);
+  addVoiceLine('user', t);
+  if (!subInp.value.trim()) {
+    subInp.value = t;
+    const msg = 'Subject saved. Say the message body, sir.';
+    addMsg('jarvis', msg);
+    addVoiceLine('jarvis', msg);
+    speakReply(msg, 'en');
+    return true;
+  }
+  if (!bodyInp.value.trim()) {
+    bodyInp.value = t;
+    const msg = 'Message saved. Tap SEND EMAIL on screen to transmit, sir.';
+    addMsg('jarvis', msg);
+    addVoiceLine('jarvis', msg);
+    speakReply(msg, 'en');
+    return true;
+  }
+  bodyInp.value = (bodyInp.value + ' ' + t).trim();
+  const msg = 'Message updated. Tap SEND EMAIL when ready, sir.';
+  addMsg('jarvis', msg);
+  speakReply(msg, 'en');
+  return true;
+}
+
+function advanceVoiceEmailDraft(text) {
+  const d = voiceEmailDraft;
+  if (!d) return { handled: false };
+  const t = String(text || '').trim();
+  if (d.step === 'subject') {
+    d.subject = t;
+    d.step = 'body';
+    addMsg('user', t);
+    addVoiceLine('user', t);
+    const prompt = 'Message body, please — say the full email text, sir.';
+    addMsg('jarvis', prompt);
+    addVoiceLine('jarvis', prompt);
+    speakReply(prompt, 'en');
+    return { handled: true };
+  }
+  if (d.step === 'body') {
+    d.body = t;
+    voiceEmailDraft = null;
+    const full =
+      'Send email to ' + d.to + '. Subject: ' + d.subject + '. Message body: ' + d.body;
+    return { handled: true, nextMessage: full };
+  }
+  return { handled: false };
+}
+
+function maybeStartVoiceEmailDraft(userText, reply) {
+  if (voiceEmailDraft) return false;
+  if (!looksLikeSendEmailIntent(userText)) return false;
+  const to = parseEmailRecipientFromVoice(userText);
+  if (!to) return false;
+  if (replyAsksEmailSubject(reply)) {
+    voiceEmailDraft = { to, step: 'subject', subject: '', body: '' };
+    return true;
+  }
+  if (replyAsksEmailBody(reply)) {
+    voiceEmailDraft = { to, step: 'body', subject: '', body: '' };
+    return true;
+  }
+  return false;
+}
+
 async function processVoiceQuery(text) {
   text = normalizeVoiceTranscript(String(text || '').trim());
+  if (!text) return;
+
+  const emailPanel = document.getElementById('vo-email-send');
+  if (emailPanel && emailPanel.classList.contains('show')) {
+    await applyVoiceToEmailPanel(text);
+    setOrbState('idle');
+    return;
+  }
+
+  if (voiceEmailDraft) {
+    const adv = advanceVoiceEmailDraft(text);
+    if (adv.handled && !adv.nextMessage) {
+      setOrbState('idle');
+      return;
+    }
+    if (adv.nextMessage) text = adv.nextMessage;
+  }
+
   const rfqMode = await isSupplierRfqIntent(text);
   setOrbState('thinking');
   addMsg('user', text);
@@ -2560,6 +2671,12 @@ async function processVoiceQuery(text) {
 
   el.querySelector('.msg-bub').textContent = reply;
   addVoiceLine('jarvis', reply);
+
+  if (maybeStartVoiceEmailDraft(text, reply)) {
+    speakReply(reply, replyLang);
+    document.getElementById('chat-msgs').scrollTop = 99999;
+    return;
+  }
 
   const isReadReq = /read.*email|list.*email|show.*email|inbox|unread|urgent mail|email brief/i.test(text);
   if (isReadReq && cachedEmails.length > 0) {

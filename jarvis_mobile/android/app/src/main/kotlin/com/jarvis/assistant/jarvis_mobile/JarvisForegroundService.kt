@@ -22,6 +22,7 @@ class JarvisForegroundService : Service() {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var listening = false
+    private var pausedForCapture = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -37,6 +38,7 @@ class JarvisForegroundService : Service() {
                 stopListening()
                 running = false
                 micEnabled = false
+                pausedForCapture = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 JarvisEventBridge.send("stopped")
@@ -44,11 +46,15 @@ class JarvisForegroundService : Service() {
             }
             ACTION_TOGGLE_MIC -> {
                 micEnabled = !micEnabled
+                pausedForCapture = false
                 if (micEnabled) startListening() else stopListening()
                 JarvisEventBridge.send(if (micEnabled) "mic_on" else "mic_off")
             }
+            ACTION_PAUSE_MIC -> pauseForCapture()
+            ACTION_RESUME_MIC -> resumeAfterCapture()
             ACTION_START -> {
                 micEnabled = intent.getBooleanExtra(EXTRA_MIC_ON, false)
+                pausedForCapture = false
                 if (micEnabled) startListening()
             }
         }
@@ -135,8 +141,20 @@ class JarvisForegroundService : Service() {
         nm.notify(NOTIF_ID, buildNotification())
     }
 
+    /** Release mic for Flutter cloud STT (Gemini). */
+    private fun pauseForCapture() {
+        pausedForCapture = true
+        stopListening()
+    }
+
+    /** Resume "Hey Jarvis" wake listening after cloud capture. */
+    private fun resumeAfterCapture() {
+        pausedForCapture = false
+        if (micEnabled && running) startListening()
+    }
+
     private fun startListening() {
-        if (listening) return
+        if (listening || pausedForCapture) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             micEnabled = false
             updateNotification()
@@ -164,7 +182,7 @@ class JarvisForegroundService : Service() {
     }
 
     private fun startSpeechCycle() {
-        if (!listening || !micEnabled) return
+        if (!listening || !micEnabled || pausedForCapture) return
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
@@ -181,7 +199,7 @@ class JarvisForegroundService : Service() {
 
     private fun scheduleRestart(delayMs: Long) {
         android.os.Handler(mainLooper).postDelayed({
-            if (listening && micEnabled) startSpeechCycle()
+            if (listening && micEnabled && !pausedForCapture) startSpeechCycle()
         }, delayMs)
     }
 
@@ -230,6 +248,8 @@ class JarvisForegroundService : Service() {
         const val ACTION_START = "com.jarvis.assistant.FG_START"
         const val ACTION_STOP = "com.jarvis.assistant.FG_STOP"
         const val ACTION_TOGGLE_MIC = "com.jarvis.assistant.FG_TOGGLE_MIC"
+        const val ACTION_PAUSE_MIC = "com.jarvis.assistant.FG_PAUSE_MIC"
+        const val ACTION_RESUME_MIC = "com.jarvis.assistant.FG_RESUME_MIC"
         const val EXTRA_MIC_ON = "mic_on"
         const val EXTRA_WAKE = "wake_word"
 

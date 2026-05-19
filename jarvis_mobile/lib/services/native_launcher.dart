@@ -35,4 +35,17 @@ class NativeLauncher {
     }
     return false;
   }
+
+  /// Open a URL inside a specific app (e.g. Chrome → alibaba.com).
+  static Future<bool> openUrlInApp(String package, String url) async {
+    try {
+      return await _channel.invokeMethod<bool>('openUrlInApp', {
+            'package': package,
+            'url': url,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
 }
