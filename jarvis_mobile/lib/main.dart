@@ -308,7 +308,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     setState(() {
       _recording = true;
       _busy = false;
-      _status = 'Listening… (stops when you finish speaking)';
+      _status = 'Listening…';
     });
     await _stt.startRecordingWithAutoStop(
       mode: SttListenMode.wake,
@@ -337,7 +337,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     setState(() {
       _recording = false;
       _busy = true;
-      _status = 'Transcribing with Gemini…';
+      _status = 'Processing…';
     });
 
     try {

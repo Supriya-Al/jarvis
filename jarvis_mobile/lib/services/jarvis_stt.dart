@@ -28,13 +28,13 @@ class JarvisStt {
 
   static const double _speechDb = -40;
   static const double _silenceDb = -46;
-  static const int _tickMs = 80;
-  static const int _minSpeechMs = 350;
+  static const int _tickMs = 50;
+  static const int _minSpeechMs = 250;
 
-  // Stop ~1.2s after you finish speaking; cap if mic hears nothing useful.
-  static const int _silenceAfterSpeechMs = 1200;
-  static const int _maxTotalMs = 20000;
-  static const int _noSpeechTimeoutMs = 8000;
+  // Stop quickly after you finish speaking (~0.4s silence), then transcribe.
+  static const int _silenceAfterSpeechMs = 400;
+  static const int _maxTotalMs = 15000;
+  static const int _noSpeechTimeoutMs = 6000;
 
   bool get isRecording => _recording;
   int _speechAccum = 0;
