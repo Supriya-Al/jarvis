@@ -1,11 +1,10 @@
 package com.jarvis.assistant.jarvis_mobile
 
-import android.content.Intent
 import android.content.pm.PackageManager
 
 /**
- * Finds installed apps by spoken name — handles "book my show" → BookMyShow,
- * "alibaba.com" → Alibaba.com, partial and compact matching.
+ * Finds installed apps by spoken name — handles "book my show" -> BookMyShow,
+ * "alibaba.com" -> Alibaba.com, partial and compact matching.
  */
 object InstalledAppFinder {
 
@@ -50,7 +49,6 @@ object InstalledAppFinder {
         val pkgCompact = compact(app.packageName)
         var score = 0
 
-        // Exact / compact — BookMyShow vs "book my show", alibaba.com vs "alibaba.com"
         if (lCompact == qCompact) score = maxOf(score, 100)
         if (labelLower == queryLower) score = maxOf(score, 100)
 
@@ -60,7 +58,6 @@ object InstalledAppFinder {
         if (labelLower.contains(queryLower)) score = maxOf(score, 85)
         if (queryLower.contains(labelLower) && labelLower.length >= 4) score = maxOf(score, 82)
 
-        // Spaced words → camel app name: "book my show" in BookMyShow
         if (tokensInOrder(lCompact, tokens)) score = maxOf(score, 90)
 
         val allInCompact = tokens.all { t ->
@@ -74,7 +71,6 @@ object InstalledAppFinder {
             if (t.length >= 3 && pkgCompact.contains(t)) score = maxOf(score, 44)
         }
 
-        // alibaba ↔ alibaba.com (one contains the other compact)
         val qCore = qCompact.removeSuffix("com").removeSuffix("in")
         val lCore = lCompact.removeSuffix("com").removeSuffix("in")
         if (qCore.length >= 4 && (lCore.contains(qCore) || qCore.contains(lCore))) {
@@ -84,21 +80,20 @@ object InstalledAppFinder {
         return score
     }
 
-    /** "book my show" → [book, my, show] */
     private fun tokenize(raw: String): List<String> {
         return raw.lowercase().trim()
-            .replace(Regex("""\s+app$"""), "")
-            .replace(Regex("""[^a-z0-9\s.]"""), " ")
-            .split(Regex("""\s+|\."))
+            .replace(Regex("\\s+app$"), "")
+            .replace(Regex("[^a-z0-9\\s.]"), " ")
+            .split(Regex("[\\s.]+"))
             .map { it.trim() }
             .filter { it.length >= 2 }
     }
 
-    private fun tokensInOrder(compact: String, tokens: List<String>): Boolean {
+    private fun tokensInOrder(compactStr: String, tokens: List<String>): Boolean {
         if (tokens.size < 2) return false
         var idx = 0
         for (t in tokens) {
-            val pos = compact.indexOf(t, idx)
+            val pos = compactStr.indexOf(t, idx)
             if (pos < 0) return false
             idx = pos + t.length
         }
@@ -108,7 +103,6 @@ object InstalledAppFinder {
     private fun compact(s: String): String =
         s.lowercase().replace(Regex("[^a-z0-9]"), "")
 
-    /** All installed apps that can be launched (broader than launcher-only query). */
     private fun loadLaunchableApps(pm: PackageManager): List<AppEntry> {
         val now = System.currentTimeMillis()
         cachedApps?.let {
