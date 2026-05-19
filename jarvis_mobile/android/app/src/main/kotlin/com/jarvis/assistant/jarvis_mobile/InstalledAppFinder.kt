@@ -2,10 +2,10 @@ package com.jarvis.assistant.jarvis_mobile
 
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 
 /**
- * Finds installed launcher apps by spoken name (e.g. "alibaba.com" → Alibaba app).
+ * Finds installed apps by spoken name — handles "book my show" → BookMyShow,
+ * "alibaba.com" → Alibaba.com, partial and compact matching.
  */
 object InstalledAppFinder {
 
@@ -16,79 +16,118 @@ object InstalledAppFinder {
     private const val CACHE_MS = 60_000
 
     fun find(pm: PackageManager, rawQuery: String): AppEntry? {
-        val query = normalizeQuery(rawQuery)
+        val query = rawQuery.trim()
         if (query.isBlank()) return null
-        val tokens = query.split(Regex("\\s+")).filter { it.length >= 2 }
+
+        val tokens = tokenize(query)
         if (tokens.isEmpty()) return null
 
+        val qCompact = compact(query)
         var best: AppEntry? = null
         var bestScore = 0
 
-        for (app in loadLauncherApps(pm)) {
-            val score = scoreApp(app, query, tokens)
+        for (app in loadLaunchableApps(pm)) {
+            val score = scoreApp(app, query, qCompact, tokens)
             if (score > bestScore) {
                 bestScore = score
                 best = app
             }
         }
 
-        return if (bestScore >= 45) best else null
+        return if (bestScore >= 40) best else null
     }
 
-    private fun scoreApp(app: AppEntry, query: String, tokens: List<String>): Int {
-        val label = normalizeQuery(app.label)
-        val pkg = app.packageName.lowercase()
+    private fun scoreApp(
+        app: AppEntry,
+        rawQuery: String,
+        qCompact: String,
+        tokens: List<String>
+    ): Int {
+        val label = app.label
+        val labelLower = label.lowercase()
+        val queryLower = rawQuery.lowercase().trim()
+        val lCompact = compact(label)
+        val pkgCompact = compact(app.packageName)
         var score = 0
 
-        if (label == query) score = maxOf(score, 100)
-        if (label.startsWith(query)) score = maxOf(score, 85)
-        if (label.contains(query)) score = maxOf(score, 75)
-        if (pkg.contains(query.replace(" ", ""))) score = maxOf(score, 70)
+        // Exact / compact — BookMyShow vs "book my show", alibaba.com vs "alibaba.com"
+        if (lCompact == qCompact) score = maxOf(score, 100)
+        if (labelLower == queryLower) score = maxOf(score, 100)
 
-        val allTokensInLabel = tokens.all { label.contains(it) || pkg.contains(it) }
-        if (allTokensInLabel) score = maxOf(score, 65)
+        if (qCompact.length >= 4 && lCompact.contains(qCompact)) score = maxOf(score, 92)
+        if (qCompact.length >= 4 && qCompact.contains(lCompact) && lCompact.length >= 4) score = maxOf(score, 88)
+
+        if (labelLower.contains(queryLower)) score = maxOf(score, 85)
+        if (queryLower.contains(labelLower) && labelLower.length >= 4) score = maxOf(score, 82)
+
+        // Spaced words → camel app name: "book my show" in BookMyShow
+        if (tokensInOrder(lCompact, tokens)) score = maxOf(score, 90)
+
+        val allInCompact = tokens.all { t ->
+            lCompact.contains(t) || pkgCompact.contains(t)
+        }
+        if (allInCompact && tokens.size >= 2) score = maxOf(score, 78)
 
         for (t in tokens) {
-            if (label.contains(t)) score = maxOf(score, 50)
-            if (pkg.contains(t)) score = maxOf(score, 45)
+            if (t.length >= 2 && lCompact.contains(t)) score = maxOf(score, 52)
+            if (t.length >= 3 && labelLower.contains(t)) score = maxOf(score, 48)
+            if (t.length >= 3 && pkgCompact.contains(t)) score = maxOf(score, 44)
+        }
+
+        // alibaba ↔ alibaba.com (one contains the other compact)
+        val qCore = qCompact.removeSuffix("com").removeSuffix("in")
+        val lCore = lCompact.removeSuffix("com").removeSuffix("in")
+        if (qCore.length >= 4 && (lCore.contains(qCore) || qCore.contains(lCore))) {
+            score = maxOf(score, 86)
         }
 
         return score
     }
 
-    private fun normalizeQuery(raw: String): String {
-        var s = raw.lowercase().trim()
-        s = s.replace(Regex("""\s+app$"""), "")
-        s = s.replace(Regex("""^the\s+"""), "")
-        s = s.replace(".com", " ")
-        s = s.replace(".in", " ")
-        s = s.replace(".", " ")
-        s = s.replace(Regex("""[^a-z0-9\s]"""), " ")
-        return s.replace(Regex("""\s+"""), " ").trim()
+    /** "book my show" → [book, my, show] */
+    private fun tokenize(raw: String): List<String> {
+        return raw.lowercase().trim()
+            .replace(Regex("""\s+app$"""), "")
+            .replace(Regex("""[^a-z0-9\s.]"""), " ")
+            .split(Regex("""\s+|\."))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
     }
 
-    private fun loadLauncherApps(pm: PackageManager): List<AppEntry> {
+    private fun tokensInOrder(compact: String, tokens: List<String>): Boolean {
+        if (tokens.size < 2) return false
+        var idx = 0
+        for (t in tokens) {
+            val pos = compact.indexOf(t, idx)
+            if (pos < 0) return false
+            idx = pos + t.length
+        }
+        return true
+    }
+
+    private fun compact(s: String): String =
+        s.lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    /** All installed apps that can be launched (broader than launcher-only query). */
+    private fun loadLaunchableApps(pm: PackageManager): List<AppEntry> {
         val now = System.currentTimeMillis()
         cachedApps?.let {
             if (now - cacheAtMs < CACHE_MS) return it
         }
 
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PackageManager.MATCH_DEFAULT_ONLY
-        } else {
-            0
-        }
-        val activities = pm.queryIntentActivities(intent, flags)
         val seen = mutableSetOf<String>()
         val list = mutableListOf<AppEntry>()
 
-        for (ri in activities) {
-            val pkg = ri.activityInfo.packageName ?: continue
+        @Suppress("DEPRECATION")
+        val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        for (info in installed) {
+            val pkg = info.packageName ?: continue
             if (pkg == "com.jarvis.assistant.jarvis_mobile") continue
             if (!seen.add(pkg)) continue
+            val launch = pm.getLaunchIntentForPackage(pkg) ?: continue
+            if (launch.action == null) continue
             val label = try {
-                ri.loadLabel(pm)?.toString()?.trim() ?: pkg
+                pm.getApplicationLabel(info)?.toString()?.trim() ?: pkg
             } catch (_: Exception) {
                 pkg
             }

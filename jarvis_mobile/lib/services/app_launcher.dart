@@ -59,6 +59,11 @@ class AppLauncher {
     'drive': ['com.google.android.apps.docs'],
     'uber': ['com.ubercab'],
     'ola': ['com.olacabs.customer'],
+    'book my show': ['com.bt.bms'],
+    'bookmyshow': ['com.bt.bms'],
+    'bms': ['com.bt.bms'],
+    'alibaba': ['com.alibaba.intl.android.apps.poseidon', 'com.alibaba.wireless'],
+    'alibaba.com': ['com.alibaba.intl.android.apps.poseidon', 'com.alibaba.wireless'],
     'jarvis': ['com.jarvis.assistant.jarvis_mobile'],
   };
 
@@ -169,9 +174,14 @@ class AppLauncher {
           return key;
         }
       }
+      // "book my show" spoken vs alias "bookmyshow"
+      if (compactKey(key) == compactKey(target)) return key;
     }
     return null;
   }
+
+  static String compactKey(String s) =>
+      s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
   static _LaunchTask? parseTask(String raw) {
     final t = raw.toLowerCase().trim();
