@@ -1,0 +1,163 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
+
+import '../config.dart';
+
+/// Gemini cloud STT — auto-stops when you finish speaking (silence detection).
+class JarvisStt {
+  JarvisStt({http.Client? client, AudioRecorder? recorder})
+      : _client = client ?? http.Client(),
+        _recorder = recorder ?? AudioRecorder();
+
+  final http.Client _client;
+  final AudioRecorder _recorder;
+
+  bool _recording = false;
+  String? _path;
+  StreamSubscription<Amplitude>? _ampSub;
+  Timer? _maxTimer;
+  VoidCallback? _onAutoStop;
+
+  static const double _speechDb = -40;
+  static const double _silenceDb = -46;
+  static const int _silenceMs = 1100;
+  static const int _tickMs = 80;
+  static const int _minSpeechMs = 350;
+
+  bool get isRecording => _recording;
+  int _speechAccum = 0;
+  int _silenceAccum = 0;
+  bool _heardSpeech = false;
+
+  Future<bool> get isAvailable async {
+    try {
+      final r = await _client.get(Uri.parse('${JarvisConfig.baseUrl}/api/stt/status'));
+      if (r.statusCode != 200) return false;
+      final d = jsonDecode(r.body) as Map<String, dynamic>;
+      return d['available'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> hasMicPermission() => _recorder.hasPermission();
+
+  /// Tap mic once — stops automatically after ~1.8s silence.
+  Future<void> startRecordingWithAutoStop({required VoidCallback onAutoStop}) async {
+    if (_recording) return;
+    _onAutoStop = onAutoStop;
+    _heardSpeech = false;
+    _speechAccum = 0;
+    _silenceAccum = 0;
+
+    final dir = await getTemporaryDirectory();
+    _path = '${dir.path}/jarvis_${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _recorder.start(
+      const RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000, numChannels: 1, bitRate: 64000),
+      path: _path!,
+    );
+    _recording = true;
+
+    _ampSub = _recorder.onAmplitudeChanged(const Duration(milliseconds: _tickMs)).listen((amp) {
+      final db = amp.current;
+      if (db >= _speechDb) {
+        _heardSpeech = true;
+        _speechAccum += _tickMs;
+        _silenceAccum = 0;
+      } else if (_heardSpeech && db < _silenceDb) {
+        _silenceAccum += _tickMs;
+        if (_speechAccum >= _minSpeechMs && _silenceAccum >= _silenceMs) {
+          _triggerAutoStop();
+        }
+      }
+    });
+
+    _maxTimer = Timer(const Duration(seconds: 30), () {
+      if (_recording) _triggerAutoStop();
+    });
+  }
+
+  void _triggerAutoStop() {
+    if (!_recording) return;
+    _cleanupListeners();
+    final cb = _onAutoStop;
+    _onAutoStop = null;
+    cb?.call();
+  }
+
+  void _cleanupListeners() {
+    _ampSub?.cancel();
+    _ampSub = null;
+    _maxTimer?.cancel();
+    _maxTimer = null;
+  }
+
+  Future<String?> stopAndTranscribe({String lang = 'en-IN'}) async {
+    if (!_recording) return null;
+    _recording = false;
+    _cleanupListeners();
+    final path = await _recorder.stop();
+    final filePath = path ?? _path;
+    _path = null;
+    if (filePath == null || !File(filePath).existsSync()) return null;
+    try {
+      return await _transcribeFile(filePath, lang: lang);
+    } finally {
+      try {
+        await File(filePath).delete();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> cancel() async {
+    _cleanupListeners();
+    _onAutoStop = null;
+    if (!_recording) return;
+    _recording = false;
+    final path = await _recorder.stop();
+    final p = path ?? _path;
+    _path = null;
+    if (p != null) {
+      try {
+        await File(p).delete();
+      } catch (_) {}
+    }
+  }
+
+  Future<String?> _transcribeFile(String path, {required String lang}) async {
+    final bytes = await File(path).readAsBytes();
+    if (bytes.length < 500) return null;
+    final b64 = base64Encode(bytes);
+    final res = await _client
+        .post(
+          Uri.parse('${JarvisConfig.baseUrl}/api/stt/transcribe'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'audio': b64,
+            'mimeType': 'audio/mp4',
+            'lang': lang,
+            'emailHint': true,
+          }),
+        )
+        .timeout(const Duration(seconds: 90));
+    if (res.statusCode != 200) {
+      final err = jsonDecode(res.body);
+      throw Exception(err is Map ? (err['error'] ?? res.body) : res.body);
+    }
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final t = (data['transcript'] as String? ?? '').trim();
+    return t.isEmpty ? null : t;
+  }
+
+  Future<void> dispose() async {
+    await cancel();
+    await _recorder.dispose();
+    _client.close();
+  }
+}

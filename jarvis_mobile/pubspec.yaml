@@ -1,0 +1,32 @@
+name: jarvis_mobile
+description: JARVIS mobile — voice, RFQ, open apps; backend on Render.
+publish_to: 'none'
+version: 1.0.3+4
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  webview_flutter: ^4.10.0
+  webview_flutter_android: ^4.0.0
+  http: ^1.2.2
+  url_launcher: ^6.3.1
+  permission_handler: ^11.3.1
+  record: ^6.0.0
+  audioplayers: ^6.4.0
+  path_provider: ^2.1.5
+  flutter_contacts: ^1.1.9+2
+  app_links: ^6.3.2
+  speech_to_text: ^7.0.0
+  flutter_foreground_task: ^8.14.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

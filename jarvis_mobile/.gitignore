@@ -1,0 +1,82 @@
+# ── Secrets (never push) ──
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+key.properties
+**/key.properties
+
+# ── Flutter / Dart (generated & cache) ──
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+**/build/
+coverage/
+*.g.dart
+*.freezed.dart
+*.mocks.dart
+
+# ── APK / install files (build locally) ──
+*.apk
+*.aab
+*.ipa
+*.app
+
+# ── Android (machine-specific & build output) ──
+**/local.properties
+android/.gradle/
+android/captures/
+android/.cxx/
+android/app/debug/
+android/app/profile/
+android/app/release/
+android/**/GeneratedPluginRegistrant.java
+
+# ── iOS / macOS / desktop (if you run flutter create for other platforms later) ──
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/Flutter/Generated.xcconfig
+ios/Flutter/ephemeral/
+ios/Runner/GeneratedPluginRegistrant.*
+macos/Flutter/ephemeral/
+linux/flutter/ephemeral/
+windows/flutter/ephemeral/
+
+# ── IDEs ──
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.swp
+*.swo
+*~
+
+# ── OS junk ──
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ── Logs & temp ──
+*.log
+*.class
+*.pyc
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+
+# ── Symbolication / obfuscation maps ──
+app.*.symbols
+app.*.map.json
+
+# ── Docs generated locally ──
+**/doc/api/

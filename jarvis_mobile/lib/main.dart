@@ -1,0 +1,412 @@
+import 'dart:convert';
+
+import 'package:app_links/app_links.dart';
+import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
+
+import 'config.dart';
+import 'services/app_launcher.dart';
+import 'services/jarvis_foreground.dart';
+import 'services/jarvis_stt.dart';
+import 'services/jarvis_tts.dart';
+import 'services/jarvis_wake_service.dart';
+import 'services/whatsapp_voice.dart';
+
+const _kJarvisUserAgent =
+    'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/120.0.0.0 Mobile Safari/537.36 JarvisAndroid/1.0';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await JarvisForeground.init();
+  runApp(const JarvisApp());
+}
+
+class JarvisApp extends StatelessWidget {
+  const JarvisApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'J.A.R.V.I.S.',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.dark(
+          primary: const Color(0xFF00D4FF),
+          surface: const Color(0xFF001828),
+        ),
+        scaffoldBackgroundColor: const Color(0xFF000D1A),
+      ),
+      home: const JarvisHomePage(),
+    );
+  }
+}
+
+class JarvisHomePage extends StatefulWidget {
+  const JarvisHomePage({super.key});
+
+  @override
+  State<JarvisHomePage> createState() => _JarvisHomePageState();
+}
+
+class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObserver {
+  final JarvisStt _stt = JarvisStt();
+  final JarvisTts _tts = JarvisTts();
+  final JarvisWakeService _wake = JarvisWakeService();
+  final AppLinks _appLinks = AppLinks();
+  late final WebViewController _web;
+
+  bool _recording = false;
+  bool _busy = false;
+  bool _backgroundOn = false;
+  String _status = 'Tap mic once — speak — auto-stops when you pause';
+  bool _voiceReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _initWebView();
+    _initVoice();
+    _listenAuthDeepLink();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _wake.setEnabled(false, onWake: () {});
+    JarvisForeground.stop();
+    _stt.dispose();
+    _tts.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _silentAuthOnly();
+    }
+  }
+
+  Future<void> _listenAuthDeepLink() async {
+    try {
+      final initial = await _appLinks.getInitialLink();
+      if (initial != null) _handleAuthLink(initial);
+      _appLinks.uriLinkStream.listen((uri) => _handleAuthLink(uri));
+    } catch (_) {}
+  }
+
+  void _handleAuthLink(Uri uri) {
+    if (uri.scheme == 'jarvis' && uri.host == 'auth') {
+      _silentAuthOnly();
+    }
+  }
+
+  void _initWebView() {
+    _web = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(const Color(0xFF000D1A))
+      ..setUserAgent(_kJarvisUserAgent)
+      ..addJavaScriptChannel(
+        'JarvisNativeBridge',
+        onMessageReceived: (m) => _onBridgeMessage(m.message),
+      )
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: _onNavigationRequest,
+          onPageFinished: (_) => _injectMobileHooks(),
+        ),
+      )
+      ..loadRequest(Uri.parse(JarvisConfig.homeUrl));
+
+    final platform = _web.platform;
+    if (platform is AndroidWebViewController) {
+      platform.setMediaPlaybackRequiresUserGesture(false);
+      platform.setOnPlatformPermissionRequest((request) => request.grant());
+    }
+  }
+
+  Future<void> _initVoice() async {
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) {
+      setState(() => _status = 'Microphone permission required, sir.');
+      return;
+    }
+    final cloud = await _stt.isAvailable;
+    if (mounted) {
+      setState(() {
+        _voiceReady = mic.isGranted && cloud;
+        _status = cloud
+            ? 'Tap mic — speak — stops automatically. Enable background ear in ⋮ menu.'
+            : 'GEMINI_API_KEY missing on server.';
+      });
+    }
+  }
+
+  Future<void> _silentAuthOnly() async {
+    await _web.runJavaScript(
+      "try { scheduleCheckAuth({ silent: true, skipGmailProbe: true }); } catch(e) { try { checkAuth({ silent: true, skipGmailProbe: true }); } catch(x) {} }",
+    );
+  }
+
+  Future<void> _hardRefresh() async {
+    final bust = '${JarvisConfig.homeUrl}?_=${DateTime.now().millisecondsSinceEpoch}';
+    await _web.loadRequest(Uri.parse(bust));
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await _injectMobileHooks();
+  }
+
+  NavigationDecision _onNavigationRequest(NavigationRequest request) {
+    if (_mustOpenExternally(request.url)) {
+      _openExternal(request.url);
+      return NavigationDecision.prevent;
+    }
+    return NavigationDecision.navigate;
+  }
+
+  bool _mustOpenExternally(String url) {
+    final u = url.toLowerCase();
+    return u.contains('accounts.google.com') ||
+        u.contains('/auth/google') ||
+        u.contains('/auth/callback') ||
+        u.contains('oauth2');
+  }
+
+  Future<void> _openExternal(String url) async {
+    final uri = Uri.parse(url);
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (mounted) {
+        setState(() => _status = 'Sign in in Chrome — return here when done.');
+      }
+    }
+  }
+
+  Future<void> _openGoogleAuth() async {
+    await _openExternal('${JarvisConfig.baseUrl}/auth/google?mobile=1');
+  }
+
+  void _onBridgeMessage(String raw) {
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      if (data['type'] == 'auth') _openGoogleAuth();
+    } catch (_) {
+      if (raw == 'auth') _openGoogleAuth();
+    }
+  }
+
+  Future<void> _injectMobileHooks() async {
+    await _web.runJavaScript('''
+      window.IS_JARVIS_APP = true;
+      document.body.classList.add('jarvis-app');
+      try {
+        if (typeof cloudSttAvailable !== 'undefined') {
+          cloudSttAvailable = true;
+          useCloudStt = true;
+        }
+        scheduleCheckAuth({ silent: true, skipGmailProbe: true });
+      } catch(e) {}
+    ''');
+  }
+
+  Future<void> _toggleBackground() async {
+    if (_backgroundOn) {
+      await _wake.setEnabled(false, onWake: () {});
+      await JarvisForeground.stop();
+      setState(() {
+        _backgroundOn = false;
+        _status = 'Background listening off.';
+      });
+      return;
+    }
+    final mic = await Permission.microphone.request();
+    if (!mic.isGranted) return;
+    await JarvisForeground.start();
+    await _wake.setEnabled(true, onWake: _onHeyJarvis);
+    setState(() {
+      _backgroundOn = true;
+      _status = 'Background ON — say "Hey Jarvis" (1 min idle = sleep). Keep app in recent apps.';
+    });
+  }
+
+  Future<void> _onHeyJarvis() async {
+    if (_busy || _recording) return;
+    await JarvisForeground.stop();
+    await _tts.speak('Yes sir?');
+    if (mounted) setState(() => _status = 'Hey Jarvis — listening…');
+    await _startAutoListen();
+    if (_backgroundOn) {
+      await JarvisForeground.start();
+      await _wake.setEnabled(true, onWake: _onHeyJarvis);
+    }
+    _wake.markCommandDone();
+  }
+
+  Future<void> _startAutoListen() async {
+    if (!_voiceReady || _busy) return;
+    await _tts.stop();
+    setState(() {
+      _recording = true;
+      _busy = false;
+      _status = 'Listening…';
+    });
+    await _stt.startRecordingWithAutoStop(onAutoStop: () {
+      if (mounted && _recording) _finishRecording();
+    });
+  }
+
+  Future<void> _onMicPressed() async {
+    if (!_voiceReady) return;
+    if (_recording) {
+      await _stt.cancel();
+      setState(() {
+        _recording = false;
+        _status = 'Cancelled.';
+      });
+      return;
+    }
+    if (_busy) return;
+    await _startAutoListen();
+  }
+
+  Future<void> _finishRecording() async {
+    if (!_recording) return;
+    setState(() {
+      _recording = false;
+      _busy = true;
+      _status = 'Processing…';
+    });
+
+    try {
+      final text = await _stt.stopAndTranscribe();
+      if (text == null || text.trim().isEmpty) {
+        setState(() {
+          _busy = false;
+          _status = 'No speech — tap mic and try again.';
+        });
+        return;
+      }
+      await _handleVoiceCommand(text.trim());
+    } catch (e) {
+      setState(() {
+        _busy = false;
+        _status = 'Voice error: $e';
+      });
+    }
+  }
+
+  bool _isOpenAppCommand(String lower) {
+    if (WhatsAppVoice.isSendCommand(lower)) return false;
+    if (!RegExp(r'\b(open|launch|start)\b').hasMatch(lower)) return false;
+    if (RegExp(r'\b(rfq|supplier|bottle|budget|quotation|sourcing)\b').hasMatch(lower)) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _handleVoiceCommand(String phrase) async {
+    final lower = phrase.toLowerCase();
+
+    if (WhatsAppVoice.isSendCommand(lower)) {
+      final msg = await WhatsAppVoice.sendFromVoice(phrase);
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg);
+      return;
+    }
+
+    if (_isOpenAppCommand(lower)) {
+      final msg = await AppLauncher.openByVoice(phrase);
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg);
+      return;
+    }
+
+    setState(() => _status = 'JARVIS working…');
+
+    final escaped = jsonEncode(phrase);
+    await _web.runJavaScript('''
+      (async function() {
+        try {
+          if (typeof processVoiceQuery === 'function') {
+            await processVoiceQuery($escaped);
+          } else if (typeof askJarvis === 'function') {
+            await askJarvis($escaped);
+          }
+        } catch (e) { console.error(e); }
+      })();
+    ''');
+
+    setState(() {
+      _busy = false;
+      _status = 'Done — see reply below, sir.';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('J.A.R.V.I.S.'),
+        backgroundColor: const Color(0xFF001828),
+        actions: [
+          IconButton(
+            tooltip: _backgroundOn ? 'Background listening ON' : 'Hey Jarvis background',
+            icon: Icon(_backgroundOn ? Icons.hearing : Icons.hearing_disabled),
+            color: _backgroundOn ? const Color(0xFF00FF88) : null,
+            onPressed: _toggleBackground,
+          ),
+          IconButton(
+            tooltip: 'Google sign-in',
+            icon: const Icon(Icons.login),
+            onPressed: _openGoogleAuth,
+          ),
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: _hardRefresh,
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Material(
+            color: const Color(0xFF001828),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _status,
+                      style: const TextStyle(fontSize: 12, color: Color(0xFFB8EAF8)),
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FloatingActionButton.small(
+                    heroTag: 'mic',
+                    backgroundColor: _recording ? Colors.redAccent : const Color(0xFF00D4FF),
+                    onPressed: _onMicPressed,
+                    child: Icon(_recording ? Icons.close : Icons.mic),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: Color(0x3300D4FF)),
+          Expanded(child: WebViewWidget(controller: _web)),
+        ],
+      ),
+    );
+  }
+}
