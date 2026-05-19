@@ -17,10 +17,23 @@ class WhatsAppVoice {
       r'whatsapp\s+(.+?)\s+(?:saying|message|send)\s+(.+)$',
       caseSensitive: false,
     ),
+    RegExp(
+      r'open\s+whatsapp\s+and\s+(?:send\s+)?(?:a\s+)?message\s+to\s+(.+?)(?:\s+(?:saying|with|that)\s+(.+))?$',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'open\s+whatsapp\s+and\s+send\s+(.+?)\s+to\s+(.+)$',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'open\s+whatsapp\s+and\s+message\s+(.+?)\s+(.+)$',
+      caseSensitive: false,
+    ),
   ];
 
   static bool isSendCommand(String phrase) {
     final t = phrase.toLowerCase();
+    if (RegExp(r'open\s+.+\s+and\s+').hasMatch(t) && t.contains('whatsapp')) return true;
     if (!t.contains('whatsapp') && !t.contains('whats app')) return false;
     return RegExp(r'\b(send|message|saying|tell)\b').hasMatch(t);
   }
@@ -56,34 +69,48 @@ class WhatsAppVoice {
   static Future<String> sendFromVoice(String phrase) async {
     final parsed = parse(phrase);
     if (parsed == null) {
-      return 'Say: send hello to Rahul on whatsapp, sir.';
+      return 'Say: open WhatsApp and send hello to Rahul, sir.';
     }
+    return sendToContact(contact: parsed.contact, message: parsed.message);
+  }
 
+  static Future<String> sendToContact({
+    required String contact,
+    required String message,
+  }) async {
     final perm = await Permission.contacts.request();
     if (!perm.isGranted) {
-      return 'Contacts permission needed to find ${parsed.contact}, sir.';
+      return 'Contacts permission needed to find $contact, sir.';
     }
 
-    final phone = await _findPhone(parsed.contact);
+    final phone = await findPhoneForName(contact);
     if (phone == null) {
-      return 'Contact "${parsed.contact}" not found in phone book, sir.';
+      return 'Contact "$contact" not found in phone book, sir.';
     }
 
     final digits = phone.replaceAll(RegExp(r'\D'), '');
     if (digits.length < 10) {
-      return 'Invalid phone number for ${parsed.contact}, sir.';
+      return 'Invalid phone number for $contact, sir.';
     }
 
-    final waPhone = digits.length > 10 && digits.startsWith('91') ? digits : digits;
     final uri = Uri.parse(
-      'https://wa.me/$waPhone?text=${Uri.encodeComponent(parsed.message)}',
+      message.isEmpty
+          ? 'https://wa.me/$digits'
+          : 'https://wa.me/$digits?text=${Uri.encodeComponent(message)}',
     );
 
     final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!ok) {
       return 'Could not open WhatsApp, sir.';
     }
-    return 'WhatsApp opened to ${parsed.contact} with your message — tap Send, sir.';
+    if (message.isEmpty) {
+      return 'WhatsApp opened to $contact, sir.';
+    }
+    return 'WhatsApp opened to $contact with your message — tap Send, sir.';
+  }
+
+  static Future<String?> findPhoneForName(String nameQuery) async {
+    return _findPhone(nameQuery);
   }
 
   static Future<String?> _findPhone(String nameQuery) async {

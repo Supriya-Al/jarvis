@@ -11,6 +11,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'config.dart';
 import 'services/app_launcher.dart';
+import 'services/app_task_voice.dart';
 import 'services/jarvis_automation.dart';
 import 'services/jarvis_fg_service.dart';
 import 'services/jarvis_stt.dart';
@@ -360,6 +361,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
 
   bool _isOpenAppCommand(String lower) {
     if (WhatsAppVoice.isSendCommand(lower)) return false;
+    if (AppTaskVoice.hasOpenAndTask(lower)) return false;
     if (!RegExp(r'\b(open|launch|start)\b').hasMatch(lower)) return false;
     if (RegExp(r'\b(and go to|and visit|and navigate|and search)\b').hasMatch(lower)) {
       return true;
@@ -376,6 +378,17 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
 
     if (WhatsAppVoice.isSendCommand(lower)) {
       final msg = await WhatsAppVoice.sendFromVoice(phrase);
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg);
+      return;
+    }
+
+    if (AppTaskVoice.hasOpenAndTask(lower)) {
+      setState(() => _status = 'Opening app and running task…');
+      final msg = await AppTaskVoice.execute(phrase);
       setState(() {
         _busy = false;
         _status = msg;
