@@ -98,9 +98,22 @@ class AppLauncher {
 
   static List<String>? packagesFor(String appKey) => _aliases[appKey];
 
-  /// Strip Tamil/noise so "open google chrome. [tamil...]" still opens Chrome.
+  /// Strip Tamil/noise; normalize "go to X" → "open X" for shared parsers.
   static String normalizeOpenCommand(String raw) {
     var t = raw.trim();
+    t = t.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    final goTo = RegExp(
+      r'(?:hey\s+jarvis[,\s]*)?(go to|visit|navigate to)\s+(.+)$',
+      caseSensitive: false,
+    );
+    final gm = goTo.firstMatch(t);
+    if (gm != null) {
+      var rest = gm.group(2)!.trim();
+      rest = rest.split(RegExp(r'[.,!?;]')).first.trim();
+      return 'open $rest';
+    }
+
     final open = RegExp(
       r'(?:hey\s+jarvis[,\s]*)?(open|launch|start)\s+(.+)$',
       caseSensitive: false,
@@ -110,11 +123,9 @@ class AppLauncher {
       final verb = m.group(1)!;
       var rest = m.group(2)!.trim();
       rest = rest.split(RegExp(r'[.,!?;]')).first.trim();
-      rest = rest.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').trim();
-      rest = rest.replaceAll(RegExp(r'\s+'), ' ');
       return '$verb $rest'.trim();
     }
-    return t.replaceAll(RegExp(r'[\u0B80-\u0BFF]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    return t;
   }
 
   /// App name from "open X" even when not in the built-in alias list.
@@ -185,17 +196,18 @@ class AppLauncher {
 
   static _LaunchTask? parseTask(String raw) {
     final t = raw.toLowerCase().trim();
+    final verb = r'(?:open|launch|start|go to|visit|navigate to)';
     final patterns = [
       RegExp(
-        r'(?:open|launch|start)\s+(.+?)\s+and\s+(?:go to|visit|navigate to|open)\s+(?:the\s+)?(.+)$',
+        '$verb\\s+(.+?)\\s+and\\s+(?:go to|visit|navigate to|open)\\s+(?:the\\s+)?(.+)\$',
         caseSensitive: false,
       ),
       RegExp(
-        r'(?:open|launch|start)\s+(.+?)\s+and\s+search(?:\s+for)?\s+(.+)$',
+        '$verb\\s+(.+?)\\s+and\\s+search(?:\\s+for)?\\s+(.+)\$',
         caseSensitive: false,
       ),
       RegExp(
-        r'(?:open|launch|start)\s+(.+?)\s+and\s+(.+)$',
+        '$verb\\s+(.+?)\\s+and\\s+(.+)\$',
         caseSensitive: false,
       ),
     ];
@@ -247,23 +259,104 @@ class AppLauncher {
     return 'https://www.google.com/search?q=$q';
   }
 
-  static String resolveUrl(String target, {bool isSearch = false}) {
-    var s = target.trim();
-    s = s.replaceAll(RegExp(r'\s+website$'), '').trim();
-    s = s.replaceAll(RegExp(r'\s+site$'), '').trim();
-    if (isSearch) {
-      return 'https://www.google.com/search?q=${Uri.encodeComponent(s)}';
+  /// Real homepage for a spoken site name or domain; null if not a known site.
+  static String? resolveSiteHomeUrl(String siteKeyword) {
+    var s = siteKeyword.trim();
+    s = s.replaceAll(RegExp(r'\s+(?:website|site|web)$', caseSensitive: false), '').trim();
+    final key = s.toLowerCase();
+    if (_knownSites.containsKey(key)) return _knownSites[key];
+    for (final e in _knownSites.entries) {
+      if (key == e.key || key.contains(e.key)) return e.value;
     }
     if (RegExp(r'^https?://', caseSensitive: false).hasMatch(s)) return s;
     if (RegExp(r'^[a-z0-9][-a-z0-9.]*\.[a-z]{2,}', caseSensitive: false).hasMatch(s)) {
       return s.startsWith('http') ? s : 'https://$s';
     }
-    final key = s.toLowerCase();
-    if (_knownSites.containsKey(key)) return _knownSites[key]!;
-    for (final e in _knownSites.entries) {
-      if (key.contains(e.key)) return e.value;
+    return null;
+  }
+
+  /// Product search on a B2B/e‑commerce site when known; else Google search.
+  static String tradeSearchUrlForResolvedSite(String siteKeyword, String query) {
+    final sk = siteKeyword.trim();
+    final q = query.trim();
+    if (q.isEmpty) {
+      return resolveSiteHomeUrl(sk) ?? resolveUrl(sk, isSearch: false);
     }
+    if (resolveSiteHomeUrl(sk) != null) {
+      return resolveSiteSearchUrl(sk, q);
+    }
+    return 'https://www.google.com/search?q=${Uri.encodeComponent('$sk $q')}';
+  }
+
+  static String resolveUrl(String target, {bool isSearch = false}) {
+    var s = target.trim();
+    s = s.replaceAll(RegExp(r'\s+website$'), '').trim();
+    s = s.replaceAll(RegExp(r'\s+site$'), '').trim();
+
+    // "alibaba and search water supplier" → site trade search.
+    if (!isSearch) {
+      final chained = RegExp(
+        r'^(.+?)\s+and\s+search(?:\s+for)?\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(s);
+      if (chained != null) {
+        var sitePart = chained.group(1)!.trim();
+        final queryPart = chained.group(2)!.trim();
+        sitePart = sitePart.replaceFirst(
+          RegExp(r'^(?:go to|visit|navigate to|open)\s+(?:the\s+)?', caseSensitive: false),
+          '',
+        ).trim();
+        return tradeSearchUrlForResolvedSite(sitePart, queryPart);
+      }
+    }
+
+    if (isSearch) {
+      final onSite = RegExp(
+        r'^(.+?)\s+(?:on|in)\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(s);
+      if (onSite != null) {
+        return tradeSearchUrlForResolvedSite(onSite.group(2)!, onSite.group(1)!);
+      }
+      return 'https://www.google.com/search?q=${Uri.encodeComponent(s)}';
+    }
+
+    if (RegExp(r'^https?://', caseSensitive: false).hasMatch(s)) return s;
+    if (RegExp(r'^[a-z0-9][-a-z0-9.]*\.[a-z]{2,}', caseSensitive: false).hasMatch(s)) {
+      return s.startsWith('http') ? s : 'https://$s';
+    }
+    final home = resolveSiteHomeUrl(s);
+    if (home != null) return home;
     return 'https://www.google.com/search?q=${Uri.encodeComponent(s)}';
+  }
+
+  static String _resolveTaskUrl(_LaunchTask task) {
+    if (!task.isSearch) {
+      return resolveUrl(task.task, isSearch: false);
+    }
+    final onSite = RegExp(
+      r'^(.+?)\s+(?:on|in)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(task.task.trim());
+    if (onSite != null) {
+      return tradeSearchUrlForResolvedSite(onSite.group(2)!, onSite.group(1)!);
+    }
+    final siteKey = matchAppName('open ${task.task}');
+    if (siteKey != null && _knownSites.containsKey(siteKey)) {
+      return tradeSearchUrlForResolvedSite(siteKey, task.task);
+    }
+    for (final site in _knownSites.keys) {
+      if (task.task.toLowerCase().contains(site)) {
+        final q = task.task.toLowerCase().replaceAll(site, '').trim();
+        if (q.isNotEmpty) {
+          return tradeSearchUrlForResolvedSite(site, q);
+        }
+      }
+    }
+    if (task.appKey == 'chrome' || task.appKey == 'google chrome' || task.appKey == 'browser') {
+      return resolveUrl(task.task, isSearch: true);
+    }
+    return tradeSearchUrlForResolvedSite(task.appKey, task.task);
   }
 
   static Future<String> openByVoice(String raw) async {
@@ -295,7 +388,7 @@ class AppLauncher {
     }
 
     if (task != null) {
-      final url = resolveUrl(task.task, isSearch: task.isSearch);
+      final url = _resolveTaskUrl(task);
       for (final pkg in pkgs) {
         if (await NativeLauncher.openUrlInApp(pkg, url)) {
           final label = task.isSearch ? 'search in $appKey' : 'page in $appKey';

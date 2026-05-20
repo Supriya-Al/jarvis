@@ -1,8 +1,7 @@
-import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_launcher.dart';
-import 'native_launcher.dart';
+import 'call_voice.dart';
 import 'tasker_bridge.dart';
 import 'whatsapp_voice.dart';
 
@@ -208,20 +207,7 @@ class AppTaskVoice {
   }
 
   static Future<String> _callContact(String contact) async {
-    final phone = await WhatsAppVoice.findPhoneForName(contact);
-    if (phone == null) {
-      return 'Contact "$contact" not found in phone book, sir.';
-    }
-    await Permission.phone.request();
-    if (await NativeLauncher.placeCall(phone)) {
-      return 'Calling $contact now, sir.';
-    }
-    final uri = Uri.parse('tel:$phone');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-      return 'Could not dial directly — tap Call for $contact, sir.';
-    }
-    return 'Could not place call, sir.';
+    return CallVoice.placeToTarget(contact);
   }
 
   static Future<String> _smsContact(String contact, String message) async {

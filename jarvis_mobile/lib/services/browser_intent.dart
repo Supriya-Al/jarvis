@@ -3,46 +3,47 @@ import 'package:url_launcher/url_launcher.dart';
 import 'app_launcher.dart';
 import 'native_launcher.dart';
 
-/// Browser vs app routing — additive only. Does not change [AppLauncher.openByVoice].
+/// Browser vs app routing — opens websites in Chrome (not native shopping apps).
 ///
 /// Examples:
 /// - open youtube in chrome
 /// - open alibaba website in google chrome
 /// - open alibaba website in google chrome and search for water bottle suppliers
-/// - open flipkart website and search for laptops
+/// - go to alibaba website in chrome and search for water bottle supplier
 class BrowserIntent {
-  static final RegExp _openVerb = RegExp(r'\b(open|launch|start)\b', caseSensitive: false);
+  static final RegExp _navVerb = RegExp(
+    r'\b(open|launch|start|go to|visit|navigate to)\b',
+    caseSensitive: false,
+  );
 
-  /// open alibaba website in google chrome and search for water bottle suppliers
   static final RegExp _websiteInChromeAndSearch = RegExp(
-    r'^(?:open|launch|start)\s+(.+?)\s+(?:website|site|web)\s+in\s+(?:google\s+)?chrome\s+and\s+search(?:\s+for)?\s+(.+)$',
+    r'^(?:open|launch|start|go to|visit|navigate to)\s+(.+?)\s+(?:website|site|web)\s+in\s+(?:google\s+)?chrome\s+and\s+search(?:\s+for)?\s+(.+)$',
     caseSensitive: false,
   );
 
-  /// open alibaba in google chrome and search for suppliers
   static final RegExp _inChromeAndSearch = RegExp(
-    r'^(?:open|launch|start)\s+(.+?)\s+in\s+(?:google\s+)?chrome\s+and\s+search(?:\s+for)?\s+(.+)$',
+    r'^(?:open|launch|start|go to|visit|navigate to)\s+(.+?)\s+in\s+(?:google\s+)?chrome\s+and\s+search(?:\s+for)?\s+(.+)$',
     caseSensitive: false,
   );
 
-  /// open amazon website and search for phones (opens in Chrome)
   static final RegExp _websiteAndSearch = RegExp(
-    r'^(?:open|launch|start)\s+(.+?)\s+(?:website|site|web)\s+and\s+search(?:\s+for)?\s+(.+)$',
+    r'^(?:open|launch|start|go to|visit|navigate to)\s+(.+?)\s+(?:website|site|web)\s+and\s+search(?:\s+for)?\s+(.+)$',
     caseSensitive: false,
   );
 
   static final RegExp _inChrome = RegExp(
-    r'^(?:open|launch|start)\s+(.+?)\s+in\s+(?:google\s+)?chrome\s*$',
+    r'^(?:open|launch|start|go to|visit|navigate to)\s+(.+?)\s+in\s+(?:google\s+)?chrome'
+    r'(?:\s+and\s+(?:search(?:\s+for)?|show|find)\s+(.+))?\s*$',
     caseSensitive: false,
   );
 
   static final RegExp _searchInChrome = RegExp(
-    r'^(?:open|launch|start)\s+(.+?)\s+and\s+search(?:\s+for)?\s+(.+?)\s+in\s+(?:google\s+)?chrome\s*$',
+    r'^(?:open|launch|start|go to|visit|navigate to)\s+(.+?)\s+and\s+search(?:\s+for)?\s+(.+?)\s+in\s+(?:google\s+)?chrome\s*$',
     caseSensitive: false,
   );
 
   static final RegExp _websiteOnly = RegExp(
-    r'^(?:open|launch|start)\s+(.+?)\s+(?:website|site|web)\s*$',
+    r'^(?:open|launch|start|go to|visit|navigate to)\s+(.+?)\s+(?:website|site|web)\s*$',
     caseSensitive: false,
   );
 
@@ -56,7 +57,7 @@ class BrowserIntent {
 
   /// Returns a status message if handled; null → fall through to existing logic.
   static Future<String?> tryOpen(String phrase) async {
-    if (!_openVerb.hasMatch(phrase)) return null;
+    if (!_navVerb.hasMatch(phrase)) return null;
 
     final cleaned = _fixTypos(AppLauncher.normalizeOpenCommand(phrase));
     final request = _parse(cleaned);
@@ -133,8 +134,21 @@ class BrowserIntent {
     final inChrome = _inChrome.firstMatch(t);
     if (inChrome != null) {
       final target = _cleanTarget(inChrome.group(1)!);
+      final trailingQuery = inChrome.group(2)?.trim();
       if (target.isNotEmpty && !_isBrowserName(target)) {
-        return _Request(target, isSearch: false);
+        if (trailingQuery != null && trailingQuery.isNotEmpty) {
+          return _Request(
+            target,
+            isSearch: true,
+            searchQuery: _cleanTarget(trailingQuery),
+            siteSearch: true,
+          );
+        }
+        final isSearch = RegExp(r'\bsearch\b', caseSensitive: false).hasMatch(target);
+        return _Request(
+          _stripSearchPrefix(target),
+          isSearch: isSearch,
+        );
       }
     }
 
@@ -165,15 +179,27 @@ class BrowserIntent {
     return s;
   }
 
-  static Future<String> _openInChrome(_Request req) async {
-    final String url;
+  static String _stripSearchPrefix(String target) {
+    final m = RegExp(r'^search(?:\s+for)?\s+(.+)$', caseSensitive: false).firstMatch(target);
+    return m != null ? m.group(1)!.trim() : target;
+  }
+
+  static String _urlFor(_Request req) {
     if (req.isSearch && req.searchQuery != null && req.searchQuery!.isNotEmpty) {
-      url = req.siteSearch
-          ? AppLauncher.resolveSiteSearchUrl(req.target, req.searchQuery!)
-          : AppLauncher.resolveUrl(req.searchQuery!, isSearch: true);
-    } else {
-      url = AppLauncher.resolveUrl(req.target, isSearch: false);
+      if (req.siteSearch) {
+        return AppLauncher.resolveSiteSearchUrl(req.target, req.searchQuery!);
+      }
+      return AppLauncher.tradeSearchUrlForResolvedSite(req.target, req.searchQuery!);
     }
+    if (req.isSearch) {
+      return AppLauncher.tradeSearchUrlForResolvedSite(req.target, req.target);
+    }
+    return AppLauncher.resolveSiteHomeUrl(req.target) ??
+        AppLauncher.resolveUrl(req.target, isSearch: false);
+  }
+
+  static Future<String> _openInChrome(_Request req) async {
+    final url = _urlFor(req);
 
     final pkgs = AppLauncher.packagesFor('chrome') ??
         AppLauncher.packagesFor('google chrome') ??

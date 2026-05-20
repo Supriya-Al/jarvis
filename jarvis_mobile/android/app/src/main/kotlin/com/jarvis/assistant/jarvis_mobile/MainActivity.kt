@@ -219,9 +219,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun placeCall(phone: String): Boolean {
+    private fun placeCall(phone: String): String {
         val normalized = phone.replace(Regex("[^+0-9]"), "")
-        if (normalized.length < 8) return false
+        if (normalized.length < 8) return "failed"
         val uri = Uri.parse("tel:$normalized")
         val canCall = ActivityCompat.checkSelfPermission(
             this,
@@ -233,9 +233,9 @@ class MainActivity : FlutterActivity() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
-            true
+            if (canCall) "direct" else "dialer"
         } catch (_: Exception) {
-            false
+            "failed"
         }
     }
 

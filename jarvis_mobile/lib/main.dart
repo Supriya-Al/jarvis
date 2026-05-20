@@ -16,6 +16,7 @@ import 'services/app_login_voice.dart';
 import 'services/app_register_voice.dart';
 import 'services/app_task_voice.dart';
 import 'services/browser_intent.dart';
+import 'services/call_voice.dart';
 import 'services/jarvis_automation.dart';
 import 'services/jarvis_fg_service.dart';
 import 'services/jarvis_stt.dart';
@@ -374,6 +375,10 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       return true;
     }
     if (RegExp(r'\b(rfq|supplier|bottle|budget|quotation|sourcing)\b').hasMatch(lower)) {
+      if (RegExp(r'\b(?:open|go to)\s+.+\s+in\s+(?:google\s+)?chrome\b').hasMatch(lower) ||
+          RegExp(r'\bin\s+(?:google\s+)?chrome\b').hasMatch(lower)) {
+        return true;
+      }
       return false;
     }
     return true;
@@ -390,6 +395,28 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         _status = msg;
       });
       await _tts.speak(msg);
+      return;
+    }
+
+    if (CallVoice.shouldHandle(phrase)) {
+      setState(() => _status = 'Placing call…');
+      final msg = await CallVoice.execute(phrase);
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg);
+      return;
+    }
+
+    // Browser in Chrome / website — before generic open-app routing.
+    final browserMsg = await BrowserIntent.tryOpen(phrase);
+    if (browserMsg != null) {
+      setState(() {
+        _busy = false;
+        _status = browserMsg;
+      });
+      await _tts.speak(browserMsg);
       return;
     }
 
@@ -434,17 +461,6 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         _status = msg;
       });
       await _tts.speak(msg);
-      return;
-    }
-
-    // Browser: open [site] website in Chrome (+ search on that site).
-    final browserMsg = await BrowserIntent.tryOpen(phrase);
-    if (browserMsg != null) {
-      setState(() {
-        _busy = false;
-        _status = browserMsg;
-      });
-      await _tts.speak(browserMsg);
       return;
     }
 

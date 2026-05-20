@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+enum PlaceCallResult { direct, dialer, failed }
+
 /// Opens apps via Android PackageManager (no "Open with" chooser).
 class NativeLauncher {
   static const _channel = MethodChannel('com.jarvis.assistant/app_launcher');
@@ -54,11 +56,19 @@ class NativeLauncher {
   }
 
   /// Places a phone call directly (needs CALL_PHONE permission; else opens dialer).
-  static Future<bool> placeCall(String phone) async {
+  static Future<PlaceCallResult> placeCall(String phone) async {
     try {
-      return await _channel.invokeMethod<bool>('placeCall', {'phone': phone}) ?? false;
+      final r = await _channel.invokeMethod<String>('placeCall', {'phone': phone});
+      switch (r) {
+        case 'direct':
+          return PlaceCallResult.direct;
+        case 'dialer':
+          return PlaceCallResult.dialer;
+        default:
+          return PlaceCallResult.failed;
+      }
     } catch (_) {
-      return false;
+      return PlaceCallResult.failed;
     }
   }
 
