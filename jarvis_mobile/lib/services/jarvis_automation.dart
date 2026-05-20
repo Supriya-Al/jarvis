@@ -18,6 +18,9 @@ class JarvisAutomation {
     if (RegExp(r'\band\s+(?:register|sign\s*up|create\s+(?:an?\s+)?account)\b').hasMatch(lower)) {
       return false;
     }
+    if (RegExp(r'\b(log\s*in\s+or\s+register|register\s+or\s+log\s*in)\b').hasMatch(lower)) {
+      return false;
+    }
     if (RegExp(r'\bopen\s+.+\s+and\s+').hasMatch(lower)) return false;
     if (RegExp(r'\b(click|tap|type|scroll|select|press|swipe|login|sign in|add to cart|checkout|submit)\b')
         .hasMatch(lower)) {

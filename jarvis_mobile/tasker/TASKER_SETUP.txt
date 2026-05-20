@@ -70,7 +70,13 @@ Say in JARVIS: "Open Flipkart and click search"
 
 WhatsApp / call / SMS / open+website do NOT need Tasker.
 
-Voice account test:
-  1) Email is in jarvis_mobile/lib/login_config.dart
-  2) Create Jarvis_App_Register + Jarvis_App_Login in Tasker
-  3) Say: "Open Alibaba app and register" or "... and login"
+Voice account (Accessibility — recommended):
+  1) Settings → Accessibility → JARVIS → ON (once)
+  2) Email in jarvis_mobile/lib/login_config.dart (kLoginEmail)
+  3) Optional: kLoginPassword = your real app password (else auto-generated)
+  4) Say:
+     - "Open Alibaba app and login"
+     - "Open Alibaba app and register"
+     - "Open Alibaba and login or register"  (tries sign-in, then sign-up if needed)
+
+Tasker tasks are optional backup if Accessibility misses a button.

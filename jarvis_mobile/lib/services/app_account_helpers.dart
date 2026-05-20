@@ -1,7 +1,7 @@
 import 'app_launcher.dart';
-import 'tasker_bridge.dart';
+import 'native_launcher.dart';
 
-/// Shared open-app + Tasker step for login/register voice flows.
+/// Shared open-app helpers for login/register voice flows.
 class AppAccountHelpers {
   static bool isBlockedPhrase(String t) {
     return RegExp(r'\b(send|message|call|text|sms)\b', caseSensitive: false).hasMatch(t);
@@ -15,19 +15,32 @@ class AppAccountHelpers {
     return appPart.isEmpty ? null : appPart;
   }
 
-  static Future<({String appKey, String openMsg})?> openAppAndWait(String appPart) async {
+  /// Opens app and returns package name for accessibility targeting.
+  static Future<({String appKey, String label, String? package})?> openAppWithPackage(
+    String appPart,
+  ) async {
     final openPhrase = 'open $appPart';
-    final openMsg = await AppLauncher.openByVoice(openPhrase);
-    if (openMsg.toLowerCase().contains('could not open')) {
-      return null;
+    final byName = await NativeLauncher.openAppByName(appPart);
+    if (byName.opened) {
+      final appKey = AppLauncher.matchAppName(openPhrase) ?? appPart;
+      return (
+        appKey: appKey,
+        label: byName.label ?? appPart,
+        package: byName.package,
+      );
     }
+
+    final msg = await AppLauncher.openByVoice(openPhrase);
+    if (msg.toLowerCase().contains('could not open')) return null;
+
     await Future<void>.delayed(const Duration(milliseconds: 2800));
     final appKey = AppLauncher.matchAppName(openPhrase) ?? appPart;
-    return (appKey: appKey, openMsg: openMsg);
-  }
-
-  static Future<bool> requireTasker(String taskName) async {
-    return TaskerBridge.isTaskerInstalled();
+    final pkgs = AppLauncher.packagesFor(appKey);
+    return (
+      appKey: appKey,
+      label: appPart,
+      package: pkgs?.isNotEmpty == true ? pkgs!.first : null,
+    );
   }
 
   static String _clean(String s) {

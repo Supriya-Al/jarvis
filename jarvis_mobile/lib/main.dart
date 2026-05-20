@@ -11,6 +11,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 
 import 'config.dart';
 import 'services/app_launcher.dart';
+import 'services/app_account_auto_voice.dart';
 import 'services/app_login_voice.dart';
 import 'services/app_register_voice.dart';
 import 'services/app_task_voice.dart';
@@ -392,6 +393,17 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     if (AppTaskVoice.shouldHandleOpenAndTask(lower)) {
       setState(() => _status = 'Running task…');
       final msg = await AppTaskVoice.execute(phrase);
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg);
+      return;
+    }
+
+    if (AppAccountAutoVoice.shouldHandleAuto(lower)) {
+      setState(() => _status = 'Auto login or register…');
+      final msg = await AppAccountAutoVoice.executeAuto(phrase);
       setState(() {
         _busy = false;
         _status = msg;

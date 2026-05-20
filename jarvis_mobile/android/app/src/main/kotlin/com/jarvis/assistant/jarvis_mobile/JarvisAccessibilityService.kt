@@ -6,7 +6,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Taps WhatsApp "Send" after JARVIS opens a pre-filled chat (one-time enable in Accessibility settings).
+ * WhatsApp Send tap + app login/register form fill (email/password).
  */
 class JarvisAccessibilityService : AccessibilityService() {
 
@@ -22,7 +22,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             pendingUntilMs = SystemClock.elapsedRealtime() + timeoutMs
         }
 
-        fun disarm() {
+        fun disarmWhatsApp() {
             pendingWhatsAppSend = false
             pendingUntilMs = 0L
         }
@@ -41,17 +41,18 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!pendingWhatsAppSend || SystemClock.elapsedRealtime() > pendingUntilMs) {
-            if (pendingWhatsAppSend) disarm()
-            return
-        }
         val pkg = event?.packageName?.toString() ?: return
-        if (pkg !in whatsappPackages) return
-
         val root = rootInActiveWindow ?: return
         try {
-            if (tryClickSend(root)) {
-                disarm()
+            if (JarvisAccountAutomation.active) {
+                JarvisAccountAutomation.onWindow(root, pkg)
+            }
+            if (pendingWhatsAppSend && SystemClock.elapsedRealtime() <= pendingUntilMs) {
+                if (pkg in whatsappPackages && tryClickSend(root)) {
+                    disarmWhatsApp()
+                }
+            } else if (pendingWhatsAppSend) {
+                disarmWhatsApp()
             }
         } finally {
             root.recycle()

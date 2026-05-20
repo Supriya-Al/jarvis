@@ -94,6 +94,26 @@ class NativeLauncher {
     } catch (_) {}
   }
 
+  /// Auto-fill login/register in target app (Accessibility must be enabled).
+  static Future<bool> armAccountAutomation({
+    required String email,
+    required String password,
+    String? targetPackage,
+    String mode = 'auto',
+  }) async {
+    try {
+      return await _channel.invokeMethod<bool>('armAccountAutomation', {
+            'email': email,
+            'password': password,
+            'targetPackage': targetPackage,
+            'mode': mode,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Open a URL inside a specific app (e.g. Chrome → alibaba.com).
   static Future<bool> openUrlInApp(String package, String url) async {
     try {

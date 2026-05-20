@@ -113,6 +113,19 @@ class MainActivity : FlutterActivity() {
                         JarvisAccessibilityHelper.openSettings(this)
                         result.success(true)
                     }
+                    "armAccountAutomation" -> {
+                        val email = call.argument<String>("email") ?: ""
+                        val password = call.argument<String>("password") ?: ""
+                        val pkg = call.argument<String>("targetPackage")
+                        val modeStr = (call.argument<String>("mode") ?: "auto").lowercase()
+                        val mode = when (modeStr) {
+                            "login" -> JarvisAccountAutomation.Mode.LOGIN
+                            "register" -> JarvisAccountAutomation.Mode.REGISTER
+                            else -> JarvisAccountAutomation.Mode.AUTO
+                        }
+                        JarvisAccountAutomation.arm(email, password, pkg, mode)
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -251,7 +264,7 @@ class MainActivity : FlutterActivity() {
             startActivity(view)
             true
         } catch (_: Exception) {
-            JarvisAccessibilityService.disarm()
+            JarvisAccessibilityService.disarmWhatsApp()
             false
         }
     }
