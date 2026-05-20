@@ -20,6 +20,7 @@ import 'services/jarvis_automation.dart';
 import 'services/jarvis_fg_service.dart';
 import 'services/jarvis_stt.dart';
 import 'services/jarvis_tts.dart';
+import 'services/rfq_supplier_voice.dart';
 import 'services/whatsapp_voice.dart';
 
 const _kJarvisUserAgent =
@@ -63,6 +64,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   final JarvisStt _stt = JarvisStt();
   final JarvisTts _tts = JarvisTts();
   final JarvisAutomation _automation = JarvisAutomation();
+  final RfqSupplierVoice _rfqVoice = RfqSupplierVoice();
   final AppLinks _appLinks = AppLinks();
   late final WebViewController _web;
 
@@ -92,6 +94,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     _stt.dispose();
     _tts.dispose();
     _automation.dispose();
+    _rfqVoice.dispose();
     super.dispose();
   }
 
@@ -387,6 +390,23 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         _status = msg;
       });
       await _tts.speak(msg);
+      return;
+    }
+
+    if (RfqSupplierVoice.shouldHandle(lower)) {
+      setState(() => _status = 'RFQ: searching suppliers…');
+      final msg = await _rfqVoice.execute(
+        phrase,
+        web: _web,
+        onStatus: (s) {
+          if (mounted) setState(() => _status = s);
+        },
+      );
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg.length > 200 ? '${msg.substring(0, 200)}…' : msg);
       return;
     }
 

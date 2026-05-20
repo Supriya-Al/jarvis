@@ -2479,7 +2479,7 @@ async function isSupplierRfqIntent(text) {
   } catch {
     const t = String(text || '').toLowerCase();
     const hasProduct = /\b(water\s*bottles?|bottles?|aquanity)\b/i.test(t);
-    const hasQty = /\b(\d+)\s*(units?|quantity|bottles?)\b/i.test(t) || /\bquantity\s+(is\s+)?\d+/i.test(t);
+    const hasQty = /\b(\d+)\s*(units?|quantit(?:y|ies)|bottles?)\b/i.test(t) || /\bquantity\s+(is\s+)?\d+/i.test(t);
     const hasBudget = /\b(budget|\$|dollar|usd|inr)\b/i.test(t) || /\d+\s*dollars?\b/i.test(t);
     if (hasProduct && (hasQty || hasBudget)) return true;
     return /\b(distribut(or|ion)|seller|supplier|rfq|sourcing)\b/i.test(text) &&

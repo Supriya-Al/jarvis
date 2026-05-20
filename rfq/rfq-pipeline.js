@@ -727,7 +727,7 @@ function isRfqIntent(text) {
     /\b(water\s*bottles?|bottles?|pet\s*bottle|packaging|aquanity)\b/i.test(t) ||
     /\b(product|item|goods)\b/i.test(t);
   const hasQty =
-    /\b(\d+)\s*(units?|pieces?|pcs|qty|quantity|bottles?)\b/i.test(t) ||
+    /\b(\d+)\s*(units?|pieces?|pcs|qty|quantit(?:y|ies)|bottles?)\b/i.test(t) ||
     /\b(\d+)\s+and\s+budget/i.test(t) ||
     /\bquantity\s+(is\s+)?\d+/i.test(t) ||
     /\bqty\s*[:=]?\s*\d+/i.test(t);
@@ -738,11 +738,20 @@ function isRfqIntent(text) {
     /\b(rfq|request for quotation|sourcing|source suppliers?)\b/i.test(t) ||
     /\b(distribut(or|ion)|seller|supplier|manufacturer|wholesale|vendor)\b/i.test(t) ||
     /\b(indiamart|alibaba|made.in.china)\b/i.test(t) ||
-    /\b(looking for|find|search for|need)\b/i.test(t);
+    /\b(looking for|find|search for|search|need)\b/i.test(t);
 
   const wantsWa =
     /\b(whatsapp|whats\s*app|send.*quotation|quotation.*whatsapp)\b/i.test(t);
 
+  const openWebSearch =
+    /\bopen\b[\s\S]{0,40}\b(website|site|web)\b[\s\S]{0,80}\b(search|find|supplier)/i.test(t) ||
+    /\bopen\b[\s\S]{0,30}\balibaba\b[\s\S]{0,80}\b(search|supplier|quotation|quatation)/i.test(t);
+
+  const sendQuote =
+    /\b(send|sending)\b[\s\S]{0,40}\b(quotation|quatation|quote|rfq)\b/i.test(t);
+
+  if (openWebSearch && (hasProduct || hasSourcing)) return true;
+  if (sendQuote && hasProduct && (hasQty || hasBudget || hasSourcing)) return true;
   if (hasProduct && (hasQty || hasBudget)) return true;
   if (hasSourcing && hasProduct) return true;
   if (hasSourcing && (hasQty || hasBudget)) return true;
