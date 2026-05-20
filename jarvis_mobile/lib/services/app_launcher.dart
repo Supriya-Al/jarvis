@@ -213,6 +213,40 @@ class AppLauncher {
     return null;
   }
 
+  /// Site search inside Chrome (e.g. Alibaba, Amazon, Flipkart).
+  static String resolveSiteSearchUrl(String siteName, String query) {
+    final q = Uri.encodeComponent(query.trim());
+    var key = siteName.toLowerCase().trim();
+    key = key.replaceAll(RegExp(r'\s+(?:website|site|web)$'), '').trim();
+    key = key.replaceAll(RegExp(r'\.(com|in|org|net)$'), '').trim();
+
+    final templates = <String, String>{
+      'alibaba': 'https://www.alibaba.com/trade/search?SearchText=$q',
+      'amazon': 'https://www.amazon.in/s?k=$q',
+      'flipkart': 'https://www.flipkart.com/search?q=$q',
+      'indiamart': 'https://dir.indiamart.com/search.mp?ss=$q',
+      'made in china': 'https://www.made-in-china.com/productdirectory.do?word=$q',
+      'made-in-china': 'https://www.made-in-china.com/productdirectory.do?word=$q',
+      'myntra': 'https://www.myntra.com/search?q=$q',
+      'meesho': 'https://www.meesho.com/search?q=$q',
+      'ebay': 'https://www.ebay.com/sch/i.html?_nkw=$q',
+      'walmart': 'https://www.walmart.com/search?q=$q',
+      'youtube': 'https://www.youtube.com/results?search_query=$q',
+      'google': 'https://www.google.com/search?q=$q',
+    };
+
+    if (templates.containsKey(key)) return templates[key]!;
+
+    for (final e in _knownSites.entries) {
+      if (key == e.key || key.contains(e.key) || e.key.contains(key)) {
+        final host = Uri.parse(e.value).host;
+        return 'https://www.google.com/search?q=${Uri.encodeComponent('site:$host $query')}';
+      }
+    }
+
+    return 'https://www.google.com/search?q=$q';
+  }
+
   static String resolveUrl(String target, {bool isSearch = false}) {
     var s = target.trim();
     s = s.replaceAll(RegExp(r'\s+website$'), '').trim();

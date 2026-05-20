@@ -393,23 +393,6 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       return;
     }
 
-    if (RfqSupplierVoice.shouldHandle(lower)) {
-      setState(() => _status = 'RFQ: searching suppliers…');
-      final msg = await _rfqVoice.execute(
-        phrase,
-        web: _web,
-        onStatus: (s) {
-          if (mounted) setState(() => _status = s);
-        },
-      );
-      setState(() {
-        _busy = false;
-        _status = msg;
-      });
-      await _tts.speak(msg.length > 200 ? '${msg.substring(0, 200)}…' : msg);
-      return;
-    }
-
     if (AppTaskVoice.shouldHandleOpenAndTask(lower)) {
       setState(() => _status = 'Running task…');
       final msg = await AppTaskVoice.execute(phrase);
@@ -454,7 +437,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       return;
     }
 
-    // Browser in Chrome / website — additive; does not change openByVoice paths.
+    // Browser: open [site] website in Chrome (+ search on that site).
     final browserMsg = await BrowserIntent.tryOpen(phrase);
     if (browserMsg != null) {
       setState(() {
@@ -462,6 +445,23 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         _status = browserMsg;
       });
       await _tts.speak(browserMsg);
+      return;
+    }
+
+    if (RfqSupplierVoice.shouldHandle(lower)) {
+      setState(() => _status = 'RFQ: searching suppliers…');
+      final msg = await _rfqVoice.execute(
+        phrase,
+        web: _web,
+        onStatus: (s) {
+          if (mounted) setState(() => _status = s);
+        },
+      );
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg.length > 200 ? '${msg.substring(0, 200)}…' : msg);
       return;
     }
 

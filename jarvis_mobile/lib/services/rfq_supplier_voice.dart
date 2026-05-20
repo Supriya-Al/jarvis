@@ -18,6 +18,9 @@ class RfqSupplierVoice {
     final t = phrase.toLowerCase().trim();
     if (t.length < 12) return false;
 
+    // Browser: open X website in chrome and search for Y (no full RFQ pipeline).
+    if (BrowserIntent.isWebsiteChromeSearchCommand(phrase)) return false;
+
     final hasProduct = RegExp(
       r'\b(water\s*bottles?|bottles?|pet\s*bottle|packaging|product|goods|item)\b',
       caseSensitive: false,
