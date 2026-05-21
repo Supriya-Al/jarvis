@@ -115,6 +115,11 @@
         <package android:name="com.google.android.youtube"/>
         <package android:name="com.netflix.mediaclient"/>
         <package android:name="com.instagram.android"/>
+        <package android:name="com.instagram.lite"/>
+        <package android:name="com.google.android.apps.nbu.paisa.user"/>
+        <package android:name="in.startv.hotstar"/>
+        <package android:name="com.disney.disneyplus"/>
+        <package android:name="com.jio.media.ondemand"/>
         <package android:name="com.sec.android.app.camera"/>
         <package android:name="com.google.android.GoogleCamera"/>
         <package android:name="com.android.camera2"/>

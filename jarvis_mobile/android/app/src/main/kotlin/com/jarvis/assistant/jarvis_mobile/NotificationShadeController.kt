@@ -12,7 +12,7 @@ import android.os.Looper
 object NotificationShadeController {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val collapseDelaysMs = longArrayOf(0L, 60L, 180L, 400L)
+    private val collapseDelaysMs = longArrayOf(0L, 200L)
 
     fun collapseOnForeground(context: Context) {
         val app = context.applicationContext

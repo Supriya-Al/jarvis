@@ -28,7 +28,8 @@ class CallVoice {
     if (_openPhoneAndCall.hasMatch(phrase.trim())) return true;
     if (!RegExp(r'\b(call|dial|ring)\b').hasMatch(t)) return false;
     final target = extractCallTarget(phrase);
-    return target != null && target.isNotEmpty;
+    if (target != null && target.isNotEmpty) return true;
+    return RegExp(r'\b(call|dial|ring)\s+(this|that|him|her|person)\b').hasMatch(t);
   }
 
   static String? extractCallTarget(String phrase) {

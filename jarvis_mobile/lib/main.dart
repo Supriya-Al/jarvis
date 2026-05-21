@@ -769,7 +769,8 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       return;
     }
 
-    if (CallVoice.shouldHandle(phrase)) {
+    if (CallVoice.shouldHandle(phrase) ||
+        (RegExp(r'\b(call|dial|ring)\b').hasMatch(lower) && !lower.contains('whatsapp'))) {
       setState(() => _status = 'Placing call…');
       final msg = await CallVoice.execute(phrase);
       setState(() {

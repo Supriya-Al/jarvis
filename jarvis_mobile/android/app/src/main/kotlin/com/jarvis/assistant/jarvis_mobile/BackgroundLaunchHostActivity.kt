@@ -119,18 +119,8 @@ class BackgroundLaunchHostActivity : Activity() {
         }
 
         fun launchPackage(context: Context, packageName: String): Boolean {
-            ensureRunning(context)
-            val host = instance
-            if (host != null) {
-                host.launchFromHost(packageName)
-                return true
-            }
-            val app = context.applicationContext
-            val intent = Intent(ACTION_LAUNCH_PACKAGE).apply {
-                setPackage(app.packageName)
-                putExtra(AppLaunchHelper.EXTRA_LAUNCH_PACKAGE, packageName)
-            }
-            app.sendBroadcast(intent)
+            val host = instance ?: return false
+            host.launchFromHost(packageName)
             return true
         }
     }

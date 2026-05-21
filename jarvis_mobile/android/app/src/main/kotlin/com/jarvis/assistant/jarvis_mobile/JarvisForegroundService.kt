@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -25,8 +27,10 @@ class JarvisForegroundService : Service() {
     private var pausedForCapture = false
     private var speechThisCycle = false
     private var skipNextCloudCapture = false
-    private var lastCommandAt = 0L
-    private val notifHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastOpenAppAt = 0L
+    private var commandDeliveredThisCycle = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val notifHandler = Handler(Looper.getMainLooper())
     private var restoreNotifRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -238,10 +242,21 @@ class JarvisForegroundService : Service() {
 
     /** Wait for speaker/mic to free before Android SpeechRecognizer restarts. */
     private fun scheduleResumeListen(delayMs: Long) {
-        android.os.Handler(mainLooper).postDelayed({
+        mainHandler.postDelayed({
             if (micEnabled && running && !pausedForCapture) {
                 resumeAfterCapture()
             }
+        }, delayMs)
+    }
+
+    private fun scheduleRecognizerRestart(delayMs: Long) {
+        mainHandler.postDelayed({
+            if (!listening || !micEnabled || pausedForCapture) return@postDelayed
+            try {
+                speechRecognizer?.cancel()
+            } catch (_: Exception) {
+            }
+            startSpeechCycle()
         }, delayMs)
     }
 
@@ -315,16 +330,17 @@ class JarvisForegroundService : Service() {
         if (!listening || !micEnabled || pausedForCapture) return
         speechThisCycle = false
         skipNextCloudCapture = false
+        commandDeliveredThisCycle = false
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
         }
         try {
             speechRecognizer?.startListening(intent)
@@ -334,9 +350,7 @@ class JarvisForegroundService : Service() {
     }
 
     private fun scheduleRestart(delayMs: Long) {
-        android.os.Handler(mainLooper).postDelayed({
-            if (listening && micEnabled && !pausedForCapture) startSpeechCycle()
-        }, delayMs)
+        scheduleRecognizerRestart(delayMs)
     }
 
     private val recognitionListener = object : RecognitionListener {
@@ -352,52 +366,50 @@ class JarvisForegroundService : Service() {
         }
 
         override fun onError(error: Int) {
-            if (listening && micEnabled) scheduleRestart(600)
+            if (listening && micEnabled) recoverMicListening(450)
         }
 
         override fun onResults(results: Bundle?) {
-            handleResults(results)
-            if (listening && micEnabled) scheduleRestart(300)
+            if (!commandDeliveredThisCycle) {
+                handleResults(results)
+            }
+            if (listening && micEnabled) {
+                scheduleRestart(if (commandDeliveredThisCycle) 700L else 350L)
+            }
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            // Final command runs in onResults only (avoids double-trigger).
+            if (commandDeliveredThisCycle) return
+            handlePartialResults(partialResults)
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
+    private fun handlePartialResults(bundle: Bundle?) {
+        val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
+        for (hypothesis in list) {
+            val phrase = hypothesis.trim()
+            if (BackgroundVoiceCommands.looksLikeCallPhrase(phrase) && executeNativeCommand(phrase)) {
+                return
+            }
+        }
+    }
+
     private fun handleResults(bundle: Bundle?) {
         val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-        val best = list.firstOrNull()?.trim() ?: return
-        val t = best.lowercase()
-        val now = System.currentTimeMillis()
-        if (now - lastCommandAt < 2000) return
+        val hypotheses = list.map { it.trim() }.filter { it.isNotEmpty() }
+        if (hypotheses.isEmpty()) return
 
-        // Native only — never start Flutter cloud STT/TTS from background (mic conflict).
-        val nativeResult = BackgroundVoiceCommands.tryHandle(this, best)
-        if (nativeResult != null) {
-            lastCommandAt = now
-            skipNextCloudCapture = true
-            val openPkg = nativeResult.openPackage
-            if (!openPkg.isNullOrBlank()) {
-                AppLaunchHelper.fireOpenRelayPending(this, openPkg)
-            }
-            showStatusInNotification(
-                nativeResult.message,
-                nativeResult.openPackage,
-                nativeResult.openLabel
-            )
-            JarvisEventBridge.send("bg_result:${nativeResult.message}")
-            val restoreDelay = if (nativeResult.openPackage.isNullOrBlank()) 900L else 7000L
-            scheduleRestoreDefaultNotification(restoreDelay)
-            scheduleResumeListen(1400)
-            return
+        for (phrase in hypotheses) {
+            if (executeNativeCommand(phrase)) return
         }
+
+        val best = hypotheses.first()
+        val t = best.lowercase()
 
         if (t.contains("hey jarvis") || t.contains("hay jarvis") || t.contains("hello jarvis")) {
             skipNextCloudCapture = true
-            lastCommandAt = now
             val hint = if (isWakeOnly(best)) {
                 "Listening… say: open YouTube, call Mom"
             } else {
@@ -406,18 +418,89 @@ class JarvisForegroundService : Service() {
             showStatusInNotification(hint)
             JarvisEventBridge.send("bg_status:$hint")
             scheduleRestoreDefaultNotification(2200)
-            scheduleResumeListen(400)
+            recoverMicListening(500)
             return
         }
 
-        if (!looksLikeVoiceCommand(best)) return
-        lastCommandAt = now
+        if (!looksLikeVoiceCommand(best)) {
+            recoverMicListening(400)
+            return
+        }
         skipNextCloudCapture = true
         val hint = "Not understood. Say: open YouTube, call Mom"
         showStatusInNotification(hint)
         JarvisEventBridge.send("bg_status:$hint")
-        scheduleRestoreDefaultNotification(2800)
-        scheduleResumeListen(800)
+        scheduleRestoreDefaultNotification(2000)
+        recoverMicListening(500)
+    }
+
+    /**
+     * Run open/call on main thread (required for accessibility + startActivity).
+     * Returns true if a command was handled.
+     */
+    private fun executeNativeCommand(phrase: String): Boolean {
+        if (phrase.length < 3) return false
+        val now = System.currentTimeMillis()
+        if (BackgroundVoiceCommands.parseOpenTarget(phrase) != null && now - lastOpenAppAt < 1200) {
+            return false
+        }
+
+        val result = BackgroundVoiceCommands.tryHandle(this, phrase) ?: return false
+
+        commandDeliveredThisCycle = true
+        skipNextCloudCapture = true
+        if (result.isOpenApp) lastOpenAppAt = now
+
+        try {
+            speechRecognizer?.stopListening()
+        } catch (_: Exception) {
+        }
+
+        deliverCommandResult(result)
+
+        val recoverDelay = when {
+            result.message.contains("Calling", ignoreCase = true) -> 1400L
+            result.isOpenApp && result.openPackage == null -> 1600L
+            result.message.contains("not found", ignoreCase = true) -> 700L
+            else -> 900L
+        }
+        recoverMicListening(recoverDelay)
+        return true
+    }
+
+    /** Reset recognizer and keep listening — no need to toggle notification mic. */
+    private fun recoverMicListening(delayMs: Long) {
+        commandDeliveredThisCycle = false
+        mainHandler.postDelayed({
+            if (!micEnabled || !running || pausedForCapture) return@postDelayed
+            try {
+                speechRecognizer?.cancel()
+            } catch (_: Exception) {
+            }
+            listening = true
+            startSpeechCycle()
+        }, delayMs)
+    }
+
+    private fun deliverCommandResult(nativeResult: BackgroundCommandResult) {
+        skipNextCloudCapture = true
+        val openPkg = nativeResult.openPackage
+        if (!openPkg.isNullOrBlank()) {
+            AppLaunchHelper.fireOpenRelayPending(this, openPkg)
+        }
+        showStatusInNotification(
+            nativeResult.message,
+            nativeResult.openPackage,
+            nativeResult.openLabel
+        )
+        JarvisEventBridge.send("bg_result:${nativeResult.message}")
+        val restoreDelay = if (nativeResult.openPackage.isNullOrBlank()) 900L else 5000L
+        scheduleRestoreDefaultNotification(restoreDelay)
+        if (nativeResult.isOpenApp && nativeResult.openPackage == null) {
+            mainHandler.postDelayed({
+                NotificationShadeController.collapseOnForeground(this)
+            }, 500)
+        }
     }
 
     private fun looksLikeVoiceCommand(text: String): Boolean {

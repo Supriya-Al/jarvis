@@ -83,6 +83,13 @@ object ContactPhoneFinder {
         val tokens = q.split(Regex("\\s+")).filter { it.length > 1 }
         if (tokens.isNotEmpty() && tokens.all { d.contains(it) }) score = maxOf(score, 65)
 
+        if (qCompact.length >= 3 && !q.contains(" ")) {
+            val first = d.split(Regex("\\s+")).firstOrNull()?.replace(Regex("[^a-z0-9]"), "") ?: ""
+            if (first.isNotEmpty() && (first == qCompact || first.startsWith(qCompact) || qCompact.startsWith(first))) {
+                score = maxOf(score, 92)
+            }
+        }
+
         return score
     }
 }

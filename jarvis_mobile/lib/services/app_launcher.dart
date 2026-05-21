@@ -184,6 +184,9 @@ class AppLauncher {
 
   static String? matchAppName(String phrase) {
     final t = normalizeOpenCommand(phrase).toLowerCase().trim();
+    if (RegExp(r'\b(call|dial|ring)\b').hasMatch(t) && !t.contains('whatsapp')) {
+      return null;
+    }
     final open = RegExp(
       r'(?:hey\s+jarvis[,\s]*)?(?:open|launch|start|play)\s+(.+)$',
       caseSensitive: false,

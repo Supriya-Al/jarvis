@@ -32,12 +32,12 @@ class JarvisAccessibilityService : AccessibilityService() {
         /**
          * Opens an app from background (bell mic). Works on OxygenOS/Samsung/etc. when FGS startActivity is blocked.
          */
-        fun launchPackage(packageName: String, timeoutMs: Long = 2800L): Boolean {
+        fun launchPackage(packageName: String, timeoutMs: Long = 2400L): Boolean {
             val deadline = SystemClock.elapsedRealtime() + timeoutMs
             waitLoop@ while (SystemClock.elapsedRealtime() < deadline) {
                 val svc = instance
                 if (svc == null) {
-                    Thread.sleep(120)
+                    Thread.sleep(60)
                     continue@waitLoop
                 }
                 val latch = CountDownLatch(1)
@@ -46,9 +46,9 @@ class JarvisAccessibilityService : AccessibilityService() {
                     ok = svc.launchPackageOnMainThread(packageName)
                     latch.countDown()
                 }
-                latch.await(2200, TimeUnit.MILLISECONDS)
+                val waitMs = (deadline - SystemClock.elapsedRealtime()).coerceIn(200L, 1000L)
+                latch.await(waitMs, TimeUnit.MILLISECONDS)
                 if (ok) return true
-                Thread.sleep(150)
             }
             return false
         }

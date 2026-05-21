@@ -52,7 +52,32 @@ object AppLaunchHelper {
         "settings" to listOf("com.android.settings"),
         "play store" to listOf("com.android.vending"),
         "playstore" to listOf("com.android.vending"),
-        "instagram" to listOf("com.instagram.android"),
+        "instagram" to listOf("com.instagram.android", "com.instagram.lite"),
+        "insta" to listOf("com.instagram.android", "com.instagram.lite"),
+        "gpay" to listOf("com.google.android.apps.nbu.paisa.user"),
+        "google pay" to listOf("com.google.android.apps.nbu.paisa.user"),
+        "googlepay" to listOf("com.google.android.apps.nbu.paisa.user"),
+        "tez" to listOf("com.google.android.apps.nbu.paisa.user"),
+        "phonepe" to listOf("com.phonepe.app"),
+        "paytm" to listOf("net.one97.paytm"),
+        "jio hotstar" to listOf(
+            "in.startv.hotstar",
+            "com.disney.disneyplus",
+            "com.jio.media.ondemand"
+        ),
+        "jiohotstar" to listOf(
+            "in.startv.hotstar",
+            "com.disney.disneyplus",
+            "com.jio.media.ondemand"
+        ),
+        "hotstar" to listOf(
+            "in.startv.hotstar",
+            "com.disney.disneyplus",
+            "com.jio.media.ondemand"
+        ),
+        "jio cinema" to listOf("com.jio.media.ondemand"),
+        "jiocinema" to listOf("com.jio.media.ondemand"),
+        "disney hotstar" to listOf("in.startv.hotstar", "com.disney.disneyplus"),
         "facebook" to listOf("com.facebook.katana"),
         "netflix" to listOf("com.netflix.mediaclient"),
         "spotify" to listOf("com.spotify.music"),
@@ -71,17 +96,32 @@ object AppLaunchHelper {
 
     fun resolvePackage(pm: PackageManager, target: String): String? {
         val key = target.lowercase().trim()
-        knownPackages[key]?.forEach { pkg ->
+        resolveFromAliasList(pm, knownPackages[key])?.let { return it }
+
+        // Longest alias first — avoids "jio hotstar" matching a shorter "jio*" wrong app via fuzzy finder.
+        val aliasHits = knownPackages.entries
+            .filter { (alias, _) -> aliasMatches(key, alias) }
+            .sortedByDescending { it.key.length }
+        for ((_, pkgs) in aliasHits) {
+            resolveFromAliasList(pm, pkgs)?.let { return it }
+        }
+
+        return InstalledAppFinder.find(pm, target)?.packageName
+    }
+
+    private fun aliasMatches(key: String, alias: String): Boolean {
+        if (key == alias) return true
+        if (alias.length >= 5 && key.contains(alias)) return true
+        if (key.length >= 5 && alias.contains(key)) return true
+        return false
+    }
+
+    private fun resolveFromAliasList(pm: PackageManager, pkgs: List<String>?): String? {
+        if (pkgs == null) return null
+        for (pkg in pkgs) {
             if (isInstalled(pm, pkg)) return pkg
         }
-        for ((alias, pkgs) in knownPackages) {
-            if (key == alias || key.startsWith(alias) || alias.startsWith(key)) {
-                for (pkg in pkgs) {
-                    if (isInstalled(pm, pkg)) return pkg
-                }
-            }
-        }
-        return InstalledAppFinder.find(pm, target)?.packageName
+        return null
     }
 
     fun launchApp(context: Context, packageName: String): Boolean {
@@ -103,6 +143,9 @@ object AppLaunchHelper {
 
         if (tryAccessibilityLaunch(appContext, packageName)) {
             Log.i(TAG, "auto launch ACCESSIBILITY pkg=$packageName")
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                launchViaOpenAppRelayDirect(context, packageName)
+            }, 350)
             return BackgroundLaunchResult(
                 BackgroundLaunchMethod.ACCESSIBILITY,
                 dispatched = true,
@@ -111,24 +154,27 @@ object AppLaunchHelper {
             )
         }
 
-        if (BackgroundLaunchHostActivity.launchPackage(context, packageName)) {
+        if (launchViaOpenAppRelayDirect(context, packageName)) {
+            Log.i(TAG, "auto launch OPEN_RELAY direct pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.OPEN_RELAY, true, directStart = true)
+        }
+
+        BackgroundLaunchHostActivity.ensureRunning(context)
+        if (BackgroundLaunchHostActivity.instance != null &&
+            BackgroundLaunchHostActivity.launchPackage(context, packageName)
+        ) {
             Log.i(TAG, "auto launch HOST_RELAY pkg=$packageName")
             return BackgroundLaunchResult(BackgroundLaunchMethod.HOST_RELAY, true, directStart = true)
         }
 
         if (fireOpenRelayPending(appContext, packageName)) {
             Log.i(TAG, "auto launch PENDING_RELAY pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.PENDING_RELAY, true, directStart = false)
+            return BackgroundLaunchResult(BackgroundLaunchMethod.PENDING_RELAY, true, directStart = true)
         }
 
         if (launchViaTasker(appContext, packageName)) {
             Log.i(TAG, "auto launch TASKER pkg=$packageName")
             return BackgroundLaunchResult(BackgroundLaunchMethod.TASKER, true, directStart = true)
-        }
-
-        if (launchViaOpenAppRelayDirect(context, packageName)) {
-            Log.i(TAG, "auto launch OPEN_RELAY direct pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.OPEN_RELAY, true, directStart = false)
         }
         if (launchViaTrampolineDirect(context, packageName)) {
             Log.i(TAG, "auto launch TRAMPOLINE direct pkg=$packageName")
@@ -171,12 +217,9 @@ object AppLaunchHelper {
 
     private fun tryAccessibilityLaunch(appContext: Context, packageName: String): Boolean {
         if (!JarvisAccessibilityHelper.isEnabled(appContext)) return false
-        repeat(4) { attempt ->
-            if (JarvisAccessibilityService.launchPackage(packageName, 2800L)) return true
-            if (attempt < 3) Thread.sleep(180)
-        }
-        Log.w(TAG, "accessibility launch failed pkg=$packageName")
-        return false
+        val ok = JarvisAccessibilityService.launchPackage(packageName, 2400L)
+        if (!ok) Log.w(TAG, "accessibility launch failed pkg=$packageName")
+        return ok
     }
 
     private fun launchViaTasker(context: Context, packageName: String): Boolean {
