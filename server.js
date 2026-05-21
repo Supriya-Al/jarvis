@@ -1467,6 +1467,26 @@ app.post('/api/jarvis/chat', async (req, res) => {
     currentLanguage = replyLang;
     console.log('[jarvis/chat]', new Date().toISOString(), '| chars:', (message || '').length, '| replyLang:', replyLang, '| preview:', preview);
 
+    // ── Website browser RPA (open site + search) — before RFQ ──
+    try {
+      const { executeBrowserCommand } = require('./lib/browser-rpa');
+      const browserPlan = executeBrowserCommand(message);
+      if (browserPlan.handled) {
+        console.log('[jarvis/chat] browser RPA:', browserPlan.site, browserPlan.query || '(home)');
+        return res.json({
+          reply: browserPlan.message,
+          browserRpa: {
+            url: browserPlan.url,
+            site: browserPlan.site,
+            query: browserPlan.query
+          },
+          language: replyLang
+        });
+      }
+    } catch (e) {
+      console.warn('[jarvis/chat] browser-rpa skip:', e.message);
+    }
+
     // ── Supplier RFQ: background job (avoids mobile/Render HTTP timeout) ──
     if (isRfqIntent(message)) {
       console.log('[jarvis/chat] RFQ auto pipeline (background job)');

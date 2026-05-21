@@ -750,14 +750,9 @@ function isRfqIntent(text) {
   const wantsWa =
     /\b(whatsapp|whats\s*app|send.*quotation|quotation.*whatsapp)\b/i.test(t);
 
-  const openWebSearch =
-    /\bopen\b[\s\S]{0,40}\b(website|site|web)\b[\s\S]{0,80}\b(search|find|supplier)/i.test(t) ||
-    /\bopen\b[\s\S]{0,30}\balibaba\b[\s\S]{0,80}\b(search|supplier|quotation|quatation)/i.test(t);
-
   const sendQuote =
     /\b(send|sending)\b[\s\S]{0,40}\b(quotation|quatation|quote|rfq)\b/i.test(t);
 
-  if (openWebSearch && (hasProduct || hasSourcing)) return true;
   if (sendQuote && hasProduct && (hasQty || hasBudget || hasSourcing)) return true;
   if (hasProduct && (hasQty || hasBudget)) return true;
   if (hasSourcing && hasProduct) return true;
