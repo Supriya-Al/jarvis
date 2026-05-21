@@ -133,6 +133,11 @@ class WhatsAppVoice {
       int score = 0;
       if (display == q) {
         score = 100;
+      } else if (q.endsWith('s') && q.length > 3) {
+        final singular = q.substring(0, q.length - 1);
+        if (display == singular || display.startsWith(singular)) {
+          score = 95;
+        }
       } else if (display.contains(q) || q.contains(display)) {
         score = 60;
       } else {

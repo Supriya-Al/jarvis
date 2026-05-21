@@ -100,6 +100,14 @@ class MainActivity : FlutterActivity() {
                         val phone = call.argument<String>("phone") ?: ""
                         result.success(placeCall(phone))
                     }
+                    "placeCallByContactName" -> {
+                        val name = call.argument<String>("name") ?: ""
+                        result.success(placeCallByContactName(name))
+                    }
+                    "bringToForeground" -> {
+                        bringToForeground()
+                        result.success(true)
+                    }
                     "sendWhatsApp" -> {
                         val phone = call.argument<String>("phone") ?: ""
                         val text = call.argument<String>("text") ?: ""
@@ -217,6 +225,30 @@ class MainActivity : FlutterActivity() {
             }
             false
         }
+    }
+
+    private fun bringToForeground() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        startActivity(intent)
+    }
+
+    /** Background voice: find contact on device and auto-dial. */
+    private fun placeCallByContactName(name: String): String {
+        val hasContacts = ActivityCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasContacts) return "no_contacts_permission"
+
+        val phone = ContactPhoneFinder.findPhone(contentResolver, name)
+            ?: return "not_found"
+
+        bringToForeground()
+        return placeCall(phone)
     }
 
     private fun placeCall(phone: String): String {

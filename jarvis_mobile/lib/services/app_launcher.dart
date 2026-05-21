@@ -65,6 +65,26 @@ class AppLauncher {
     'alibaba': ['com.alibaba.intl.android.apps.poseidon', 'com.alibaba.wireless'],
     'alibaba.com': ['com.alibaba.intl.android.apps.poseidon', 'com.alibaba.wireless'],
     'jarvis': ['com.jarvis.assistant.jarvis_mobile'],
+    'pinterest': ['com.pinterest'],
+    'reddit': ['com.reddit.frontpage'],
+    'discord': ['com.discord'],
+    'zoom': ['us.zoom.videomeetings'],
+    'teams': ['com.microsoft.teams'],
+    'outlook': ['com.microsoft.office.outlook'],
+    'microsoft teams': ['com.microsoft.teams'],
+    'google': ['com.google.android.googlequicksearchbox'],
+    'google app': ['com.google.android.googlequicksearchbox'],
+    'camera': ['com.android.camera2', 'com.google.android.GoogleCamera'],
+    'music': ['com.google.android.apps.youtube.music', 'com.spotify.music'],
+    'youtube music': ['com.google.android.apps.youtube.music'],
+    'wynk': ['com.bsbportal.music'],
+    'jio cinema': ['com.jio.media.ondemand'],
+    'jiocinema': ['com.jio.media.ondemand'],
+    'cred': ['com.dreamplug.androidapp'],
+    'rapido': ['com.rapido.passenger'],
+    'ola money': ['com.olacabs.olamoney'],
+    'naukri': ['naukriApp.appModules.login'],
+    'linkedin learning': ['com.linkedin.android.learning'],
   };
 
   static const Map<String, String> _knownSites = {
@@ -114,6 +134,17 @@ class AppLauncher {
       return 'open $rest';
     }
 
+    final play = RegExp(
+      r'(?:hey\s+jarvis[,\s]*)?play\s+(.+)$',
+      caseSensitive: false,
+    );
+    final pm = play.firstMatch(t);
+    if (pm != null) {
+      var rest = pm.group(1)!.trim();
+      rest = rest.split(RegExp(r'[.,!?;]')).first.trim();
+      return 'open $rest';
+    }
+
     final open = RegExp(
       r'(?:hey\s+jarvis[,\s]*)?(open|launch|start)\s+(.+)$',
       caseSensitive: false,
@@ -132,7 +163,7 @@ class AppLauncher {
   static String? extractOpenTarget(String phrase) {
     final t = normalizeOpenCommand(phrase).toLowerCase().trim();
     final m = RegExp(
-      r'(?:hey\s+jarvis[,\s]*)?(?:open|launch|start)\s+(.+)$',
+      r'(?:hey\s+jarvis[,\s]*)?(?:open|launch|start|play)\s+(.+)$',
       caseSensitive: false,
     ).firstMatch(t);
     if (m == null) return null;
@@ -154,7 +185,7 @@ class AppLauncher {
   static String? matchAppName(String phrase) {
     final t = normalizeOpenCommand(phrase).toLowerCase().trim();
     final open = RegExp(
-      r'(?:hey\s+jarvis[,\s]*)?(?:open|launch|start)\s+(.+)$',
+      r'(?:hey\s+jarvis[,\s]*)?(?:open|launch|start|play)\s+(.+)$',
       caseSensitive: false,
     );
     final m = open.firstMatch(t);

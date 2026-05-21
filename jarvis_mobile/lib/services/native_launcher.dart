@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 
 enum PlaceCallResult { direct, dialer, failed }
 
+enum PlaceCallByNameResult { direct, dialer, notFound, noContactsPermission, failed }
+
 /// Opens apps via Android PackageManager (no "Open with" chooser).
 class NativeLauncher {
   static const _channel = MethodChannel('com.jarvis.assistant/app_launcher');
@@ -52,6 +54,36 @@ class NativeLauncher {
       );
     } catch (_) {
       return const InstalledAppOpenResult(opened: false);
+    }
+  }
+
+  /// Bring JARVIS activity to front (needed for auto-dial from background voice).
+  static Future<void> bringToForeground() async {
+    try {
+      await _channel.invokeMethod<void>('bringToForeground');
+    } catch (_) {}
+  }
+
+  /// Find contact by name on device and place call (background voice).
+  static Future<PlaceCallByNameResult> placeCallByContactName(String name) async {
+    try {
+      final r = await _channel.invokeMethod<String>('placeCallByContactName', {
+        'name': name,
+      });
+      switch (r) {
+        case 'direct':
+          return PlaceCallByNameResult.direct;
+        case 'dialer':
+          return PlaceCallByNameResult.dialer;
+        case 'not_found':
+          return PlaceCallByNameResult.notFound;
+        case 'no_contacts_permission':
+          return PlaceCallByNameResult.noContactsPermission;
+        default:
+          return PlaceCallByNameResult.failed;
+      }
+    } catch (_) {
+      return PlaceCallByNameResult.failed;
     }
   }
 

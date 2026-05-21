@@ -74,7 +74,8 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   bool _busy = false;
   bool _fgRunning = false;
   bool _fgMicOn = false;
-  String _status = 'Tap mic — or enable background service (ear icon)';
+  bool _continuousMic = false;
+  String _status = 'Tap mic — or enable background service (bell icon)';
   bool _voiceReady = false;
 
   @override
@@ -102,11 +103,16 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   void _listenForegroundEvents() {
     _fgSub = JarvisFgService.events.listen((event) async {
       if (!mounted) return;
+      if (event.startsWith('voice_command:')) {
+        final cmd = event.substring('voice_command:'.length).trim();
+        if (cmd.isNotEmpty) await _handleBackgroundVoice(cmd);
+        return;
+      }
       switch (event) {
         case 'mic_on':
           setState(() {
             _fgMicOn = true;
-            _status = 'Background: Mic ON — say "Hey Jarvis"';
+            _status = 'Background: Mic ON — say a command or "Hey Jarvis"';
           });
           break;
         case 'mic_off':
@@ -121,6 +127,9 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
             _fgMicOn = false;
             _status = 'Background service stopped.';
           });
+          break;
+        case 'capture_cloud':
+          await _handleBackgroundCloudCapture();
           break;
         case 'wake':
           await _onHeyJarvisFromBackground();
@@ -144,20 +153,18 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _silentAuthOnly();
-      _stopForegroundForInAppUse();
       _syncForegroundState();
     }
   }
 
-  /// Background service off while using the app (avoids mic clash + long listen).
-  Future<void> _stopForegroundForInAppUse() async {
-    if (!_fgRunning) return;
-    await JarvisFgService.stop();
-    if (mounted) {
-      setState(() {
-        _fgRunning = false;
-        _fgMicOn = false;
-      });
+  /// Pause notification mic while in-app cloud STT runs (keeps background service alive).
+  Future<void> _pauseForegroundMicForCapture() async {
+    if (_fgRunning && _fgMicOn) await JarvisFgService.pauseMic();
+  }
+
+  Future<void> _resumeForegroundMicAfterCapture() async {
+    if (_fgRunning && _fgMicOn && !_continuousMic) {
+      await JarvisFgService.resumeMic();
     }
   }
 
@@ -213,7 +220,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       setState(() {
         _voiceReady = mic.isGranted && cloud;
         _status = cloud
-            ? 'Tap mic, or ear icon for notification bar (like screen recorder).'
+            ? 'Tap mic (stays on until 15s silence). Bell icon = background voice.'
             : 'GEMINI_API_KEY missing on server.';
       });
     }
@@ -303,45 +310,124 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   }
 
   Future<void> _onHeyJarvisFromBackground() async {
-    if (_busy || _recording) return;
+    if (_busy || _recording || _continuousMic) return;
     if (mounted) setState(() => _status = 'Hey Jarvis — speak your command…');
     await _startAutoListen(wakeMode: true);
   }
 
-  Future<void> _startAutoListen({bool wakeMode = false}) async {
-    if (!_voiceReady || _busy) return;
-    await _tts.stop();
-    await _stopForegroundForInAppUse();
-    await Future<void>.delayed(const Duration(milliseconds: 150));
+  Future<void> _handleBackgroundCloudCapture() async {
+    if (_busy || _recording || _continuousMic) return;
+    await _startAutoListen(wakeMode: true, backgroundCapture: true);
+  }
+
+  Future<void> _tryBackgroundCall(String phrase) async {
+    if (!CallVoice.shouldHandle(phrase)) return;
+    if (mounted) setState(() => _status = 'Background call: finding contact…');
+    final msg = await CallVoice.executeFromBackground(phrase);
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+    }
+    await _tts.speak(msg.length > 120 ? '${msg.substring(0, 120)}…' : msg);
+  }
+
+  Future<void> _handleBackgroundVoice(String nativeHint) async {
+    if (_busy || _recording || _continuousMic) return;
+    _busy = true;
+    await _pauseForegroundMicForCapture();
+    try {
+      var t = nativeHint.trim();
+      t = t.replaceAll(
+        RegExp(r'^(hey|hay|hello)\s+jarvis[,.]?\s*', caseSensitive: false),
+        '',
+      );
+      if (t.isEmpty) {
+        _busy = false;
+        await _startAutoListen(backgroundCapture: true);
+        return;
+      }
+      if (CallVoice.shouldHandle(t)) {
+        await _tryBackgroundCall(t);
+        return;
+      }
+      if (mounted) setState(() => _status = 'Background: $t');
+      await _handleVoiceCommand(t);
+    } finally {
+      if (mounted && !_continuousMic && !_recording) {
+        setState(() => _busy = false);
+      }
+      await _resumeForegroundMicAfterCapture();
+    }
+  }
+
+  Future<void> _endContinuousMicSession({String? reason}) async {
+    _continuousMic = false;
+    await _stt.cancel();
     if (!mounted) return;
+    setState(() {
+      _recording = false;
+      _busy = false;
+      _status = reason ?? 'Mic off, sir.';
+    });
+    await _resumeForegroundMicAfterCapture();
+  }
+
+  Future<void> _startAutoListen({
+    bool wakeMode = false,
+    bool backgroundCapture = false,
+  }) async {
+    if (!_voiceReady) return;
+    if (_busy && !_recording) return;
+
+    await _tts.stop();
+    await _pauseForegroundMicForCapture();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    if (!mounted) return;
+
     setState(() {
       _recording = true;
       _busy = false;
-      _status = 'Listening…';
+      _status = backgroundCapture
+          ? 'Background: listening (cloud STT)…'
+          : (_continuousMic ? 'Listening… (mic stays on)' : 'Listening…');
     });
+
+    final idleMs = _continuousMic || backgroundCapture ? 15000 : 6000;
     await _stt.startRecordingWithAutoStop(
       mode: SttListenMode.wake,
+      noSpeechTimeoutMs: idleMs,
+      onSpeechDetected: () {
+        if (mounted && _continuousMic) {
+          setState(() => _status = 'Listening… (mic stays on)');
+        }
+      },
       onAutoStop: () {
-        if (mounted && _recording) _finishRecording();
+        if (mounted && _recording) {
+          _finishRecording(continuous: _continuousMic, backgroundCapture: backgroundCapture);
+        }
       },
     );
   }
 
   Future<void> _onMicPressed() async {
     if (!_voiceReady) return;
-    if (_recording) {
-      await _stt.cancel();
-      setState(() {
-        _recording = false;
-        _status = 'Cancelled.';
-      });
+    if (_continuousMic || _recording) {
+      await _endContinuousMicSession(reason: 'Mic turned off, sir.');
       return;
     }
     if (_busy) return;
+
+    _continuousMic = true;
+    await _pauseForegroundMicForCapture();
     await _startAutoListen();
   }
 
-  Future<void> _finishRecording() async {
+  Future<void> _finishRecording({
+    bool continuous = false,
+    bool backgroundCapture = false,
+  }) async {
     if (!_recording) return;
     setState(() {
       _recording = false;
@@ -352,25 +438,88 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     try {
       final text = await _stt.stopAndTranscribe();
       if (text == null || text.trim().isEmpty) {
+        if (continuous) {
+          await _endContinuousMicSession(reason: 'Mic off after 15 seconds of silence, sir.');
+          return;
+        }
         setState(() {
           _busy = false;
-          _status = 'Could not hear you — speak clearly after Hey Jarvis, sir.';
+          _status = backgroundCapture
+              ? 'Could not hear a command in background, sir.'
+              : 'Could not hear you — speak clearly, sir.';
         });
+        await _resumeForegroundMicAfterCapture();
         return;
       }
-      await _handleVoiceCommand(text.trim());
+
+      final cmd = _stripWakePrefix(text.trim());
+      if (cmd.isEmpty) {
+        if (continuous) {
+          setState(() {
+            _busy = false;
+            _status = 'Say your command after the tone…';
+          });
+          await _startAutoListen();
+          return;
+        }
+        setState(() {
+          _busy = false;
+          _status = 'Could not hear a command, sir.';
+        });
+        await _resumeForegroundMicAfterCapture();
+        return;
+      }
+      if (backgroundCapture && CallVoice.shouldHandle(cmd)) {
+        await _tryBackgroundCall(cmd);
+        await _resumeForegroundMicAfterCapture();
+        return;
+      }
+
+      await _handleVoiceCommand(cmd);
+
+      if (continuous && mounted && _continuousMic) {
+        setState(() {
+          _busy = false;
+          _status = 'Listening again…';
+        });
+        await _startAutoListen();
+        return;
+      }
+
+      if (backgroundCapture) {
+        await _resumeForegroundMicAfterCapture();
+      }
     } catch (e) {
-      setState(() {
-        _busy = false;
-        _status = 'Voice error: $e';
-      });
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = 'Voice error: $e';
+        });
+      }
+      if (continuous && _continuousMic) {
+        await _startAutoListen();
+        return;
+      }
     }
+
+    if (!continuous && !backgroundCapture) {
+      await _resumeForegroundMicAfterCapture();
+    }
+  }
+
+  String _stripWakePrefix(String text) {
+    return text
+        .replaceAll(RegExp(r'^(hey|hay|hello)\s+jarvis[,.]?\s*', caseSensitive: false), '')
+        .trim();
   }
 
   bool _isOpenAppCommand(String lower) {
     if (WhatsAppVoice.isSendCommand(lower)) return false;
+    if (CallVoice.shouldHandle(lower)) return false;
     if (AppTaskVoice.shouldHandleOpenAndTask(lower)) return false;
-    if (!RegExp(r'\b(open|launch|start)\b').hasMatch(lower)) return false;
+    if (!RegExp(r'\b(open|launch|start|go to|visit|play)\b').hasMatch(lower)) {
+      return false;
+    }
     if (RegExp(r'\b(and go to|and visit|and navigate|and search)\b').hasMatch(lower)) {
       return true;
     }
@@ -534,7 +683,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
           IconButton(
             tooltip: _fgRunning
                 ? 'Background ON — tap notification Mic/Close'
-                : 'Start background (notification bar)',
+                : 'Background voice (bell) — works when app in recent apps',
             icon: Icon(
               _fgRunning ? Icons.notifications_active : Icons.notifications_off_outlined,
             ),
@@ -572,7 +721,9 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
                     heroTag: 'mic',
                     backgroundColor: _recording ? Colors.redAccent : const Color(0xFF00D4FF),
                     onPressed: _onMicPressed,
-                    child: Icon(_recording ? Icons.close : Icons.mic),
+                    child: Icon(
+                      _continuousMic || _recording ? Icons.mic_off : Icons.mic,
+                    ),
                   ),
                 ],
               ),

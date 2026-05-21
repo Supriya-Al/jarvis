@@ -23,8 +23,10 @@ class JarvisStt {
   StreamSubscription<Amplitude>? _ampSub;
   Timer? _maxTimer;
   VoidCallback? _onAutoStop;
+  VoidCallback? _onSpeechDetected;
 
   SttListenMode _mode = SttListenMode.normal;
+  int _noSpeechTimeoutMs = 6000;
 
   static const double _speechDb = -40;
   static const double _silenceDb = -46;
@@ -32,9 +34,8 @@ class JarvisStt {
   static const int _minSpeechMs = 250;
 
   // Stop quickly after you finish speaking (~0.4s silence), then transcribe.
-  static const int _silenceAfterSpeechMs = 400;
-  static const int _maxTotalMs = 15000;
-  static const int _noSpeechTimeoutMs = 6000;
+  static const int _silenceAfterSpeechMs = 450;
+  static const int _maxTotalMs = 30000;
 
   bool get isRecording => _recording;
   int _speechAccum = 0;
@@ -59,10 +60,14 @@ class JarvisStt {
   Future<void> startRecordingWithAutoStop({
     required VoidCallback onAutoStop,
     SttListenMode mode = SttListenMode.normal,
+    VoidCallback? onSpeechDetected,
+    int noSpeechTimeoutMs = 6000,
   }) async {
     if (_recording) return;
     _mode = mode;
     _onAutoStop = onAutoStop;
+    _onSpeechDetected = onSpeechDetected;
+    _noSpeechTimeoutMs = noSpeechTimeoutMs;
     _heardSpeech = false;
     _speechAccum = 0;
     _silenceAccum = 0;
@@ -79,6 +84,7 @@ class JarvisStt {
     _ampSub = _recorder.onAmplitudeChanged(const Duration(milliseconds: _tickMs)).listen((amp) {
       final db = amp.current;
       if (db >= _speechDb) {
+        if (!_heardSpeech) _onSpeechDetected?.call();
         _heardSpeech = true;
         _speechAccum += _tickMs;
         _silenceAccum = 0;

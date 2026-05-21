@@ -23,6 +23,9 @@ class JarvisForegroundService : Service() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var listening = false
     private var pausedForCapture = false
+    private var speechThisCycle = false
+    private var skipNextCloudCapture = false
+    private var lastCommandAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -111,7 +114,7 @@ class JarvisForegroundService : Service() {
 
         val title = if (micEnabled) "JARVIS — Mic ON (listening)" else "JARVIS — Mic OFF"
         val text = if (micEnabled) {
-            "Say \"Hey Jarvis\" then your command"
+            "Say a command (e.g. open YouTube) or \"Hey Jarvis\" first"
         } else {
             "Tap mic in notification to turn listening on"
         }
@@ -183,12 +186,18 @@ class JarvisForegroundService : Service() {
 
     private fun startSpeechCycle() {
         if (!listening || !micEnabled || pausedForCapture) return
+        speechThisCycle = false
+        skipNextCloudCapture = false
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
         }
         try {
             speechRecognizer?.startListening(intent)
@@ -205,10 +214,16 @@ class JarvisForegroundService : Service() {
 
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
+        override fun onBeginningOfSpeech() {
+            speechThisCycle = true
+        }
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
+        override fun onEndOfSpeech() {
+            if (!listening || !micEnabled || pausedForCapture) return
+            if (skipNextCloudCapture || !speechThisCycle) return
+            JarvisEventBridge.send("capture_cloud")
+        }
 
         override fun onError(error: Int) {
             if (listening && micEnabled) scheduleRestart(600)
@@ -228,18 +243,38 @@ class JarvisForegroundService : Service() {
 
     private fun handleResults(bundle: Bundle?) {
         val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-        for (raw in list) {
-            val t = raw.lowercase()
-            if (t.contains("hey jarvis") || t.contains("hay jarvis") || t.contains("hello jarvis")) {
-                JarvisEventBridge.send("wake")
-                val launch = Intent(this, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra(EXTRA_WAKE, true)
-                }
-                startActivity(launch)
-                return
+        val best = list.firstOrNull()?.trim() ?: return
+        val t = best.lowercase()
+        if (t.contains("hey jarvis") || t.contains("hay jarvis") || t.contains("hello jarvis")) {
+            skipNextCloudCapture = true
+            JarvisEventBridge.send("wake")
+            val launch = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_WAKE, true)
             }
+            startActivity(launch)
+            return
         }
+        if (!looksLikeVoiceCommand(best)) return
+        val now = System.currentTimeMillis()
+        if (now - lastCommandAt < 2500) return
+        lastCommandAt = now
+        skipNextCloudCapture = true
+        JarvisEventBridge.send("voice_command:$best")
+    }
+
+    private fun looksLikeVoiceCommand(text: String): Boolean {
+        val t = text.lowercase().trim()
+        if (t.length < 3) return false
+        return t.contains("open") || t.contains("launch") || t.contains("start") ||
+            t.contains("go to") || t.contains("visit") || t.contains("play") ||
+            t.contains("call") || t.contains("dial") || t.contains("ring") ||
+            t.contains("phone") || t.contains("send") || t.contains("search") ||
+            t.contains("whatsapp") || t.contains("youtube") || t.contains("instagram") ||
+            t.contains("facebook") || t.contains("chrome") || t.contains("gmail") ||
+            t.contains("maps") || t.contains("netflix") || t.contains("spotify") ||
+            t.contains("flipkart") || t.contains("amazon") || t.contains("settings") ||
+            t.contains("camera") || t.contains("message") || t.contains("email")
     }
 
     companion object {

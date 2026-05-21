@@ -4,7 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'native_launcher.dart';
 import 'whatsapp_voice.dart';
 
-/// Voice phone calls — "call Rahul", "open phone and call Rahul", "dial 9876543210".
+/// Voice phone calls — in-app and background (background uses native contact + dial).
 class CallVoice {
   static final RegExp _standalone = RegExp(
     r'^(?:hey\s+jarvis[,\s]*)?(?:please\s+)?(?:make\s+a\s+)?(?:call|dial|phone)\s+(?:to\s+)?(.+?)(?:\s+on\s+(?:the\s+)?(?:phone|mobile))?\s*$',
@@ -16,13 +16,61 @@ class CallVoice {
     caseSensitive: false,
   );
 
+  static final RegExp _callLoose = RegExp(
+    r'(?:hey\s+jarvis[,\s]*)?(?:open\s+(?:the\s+)?(?:phone|dialer)(?:\s+app)?\s+and\s+)?(?:please\s+)?(?:make\s+a\s+)?(?:phone\s+)?(?:call|dial|ring)\s+(?:to\s+)?(.+?)(?:\s+on\s+(?:the\s+)?(?:phone|mobile))?\s*$',
+    caseSensitive: false,
+  );
+
   static bool shouldHandle(String phrase) {
-    final t = phrase.trim();
-    if (_standalone.hasMatch(t)) return true;
-    if (_openPhoneAndCall.hasMatch(t)) return true;
-    return false;
+    final t = phrase.trim().toLowerCase();
+    if (t.contains('whatsapp') && t.contains('call')) return false;
+    if (_standalone.hasMatch(phrase.trim())) return true;
+    if (_openPhoneAndCall.hasMatch(phrase.trim())) return true;
+    if (!RegExp(r'\b(call|dial|ring)\b').hasMatch(t)) return false;
+    final target = extractCallTarget(phrase);
+    return target != null && target.isNotEmpty;
   }
 
+  static String? extractCallTarget(String phrase) {
+    final t = phrase.trim();
+    for (final re in [_standalone, _openPhoneAndCall, _callLoose]) {
+      final m = re.firstMatch(t);
+      if (m == null) continue;
+      var name = m.group(1)?.trim() ?? '';
+      name = name.split(RegExp(r'[.,!?;]')).first.trim();
+      if (name.isNotEmpty && !_isVaguePerson(name)) return name;
+    }
+    return null;
+  }
+
+  static bool _isVaguePerson(String target) {
+    final t = target.toLowerCase().trim();
+    return t == 'this' ||
+        t == 'this person' ||
+        t == 'that person' ||
+        t == 'person' ||
+        t == 'him' ||
+        t == 'her' ||
+        t == 'them' ||
+        t == 'someone';
+  }
+
+  static String normalizeContactQuery(String name) {
+    final t = name.trim().toLowerCase();
+    const aliases = {
+      'moms': 'mom',
+      'mum': 'mom',
+      'mummy': 'mom',
+      'mother': 'mom',
+      'dads': 'dad',
+      'daddy': 'dad',
+      'papa': 'dad',
+      'father': 'dad',
+    };
+    return aliases[t] ?? name.trim();
+  }
+
+  /// In-app mic path (unchanged behaviour — Flutter contacts + placeCall).
   static Future<String> execute(String phrase) async {
     final t = phrase.trim();
     String? target;
@@ -30,10 +78,44 @@ class CallVoice {
     final m2 = _openPhoneAndCall.firstMatch(t);
     if (m1 != null) target = m1.group(1)!.trim();
     if (m2 != null) target = m2.group(1)!.trim();
+    if (target == null) {
+      target = extractCallTarget(phrase);
+    }
     if (target == null || target.isEmpty) {
       return 'Say call Rahul or dial a number, sir.';
     }
-    return placeToTarget(target);
+    return placeToTarget(normalizeContactQuery(target));
+  }
+
+  /// Background bell / notification voice — native contact lookup + auto-dial.
+  static Future<String> executeFromBackground(String phrase) async {
+    final target = extractCallTarget(phrase);
+    if (target == null || target.isEmpty) {
+      return 'Say who to call, for example call mom, sir.';
+    }
+    final name = normalizeContactQuery(target);
+
+    await Permission.contacts.request();
+    await Permission.phone.request();
+
+    await NativeLauncher.bringToForeground();
+    await Future<void>.delayed(const Duration(milliseconds: 280));
+
+    final native = await NativeLauncher.placeCallByContactName(name);
+    switch (native) {
+      case PlaceCallByNameResult.direct:
+        return 'Calling $name now, sir.';
+      case PlaceCallByNameResult.dialer:
+        return 'Opened dialer for $name — allow Phone permission for auto-call, sir.';
+      case PlaceCallByNameResult.notFound:
+        return 'Contact "$name" not found in phone book, sir.';
+      case PlaceCallByNameResult.noContactsPermission:
+        return 'Allow Contacts permission for JARVIS to call by name, sir.';
+      case PlaceCallByNameResult.failed:
+        break;
+    }
+
+    return await placeToTarget(name);
   }
 
   static Future<String> placeToTarget(String target) async {
