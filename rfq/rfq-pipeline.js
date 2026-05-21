@@ -723,6 +723,13 @@ function isRfqIntent(text) {
   if (!t || t.length < 8) return false;
   if (isPersonalEmailOrCalendarOnly(text)) return false;
 
+  try {
+    const { isWebsiteChromeSearchCommand } = require('../lib/browser-rpa');
+    if (isWebsiteChromeSearchCommand(text)) return false;
+  } catch {
+    /* browser-rpa optional */
+  }
+
   const hasProduct =
     /\b(water\s*bottles?|bottles?|pet\s*bottle|packaging|aquanity)\b/i.test(t) ||
     /\b(product|item|goods)\b/i.test(t);

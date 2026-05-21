@@ -889,6 +889,7 @@ body.jarvis-app .vo-email-send.show{margin-bottom:20px;}
 </div>
 
 <script src="/voice-email-normalize.js"></script>
+<script src="/jarvis-browser-rpa.js"></script>
 <script>
 // ══════════════════════════════════════
 // VOICE CAPABILITY DETECTION
@@ -2468,6 +2469,9 @@ async function pollRfqJobInBackground(jobId, opts) {
 
 // ── PROCESS VOICE QUERY ──
 async function isSupplierRfqIntent(text) {
+  if (window.JarvisBrowserRpa && window.JarvisBrowserRpa.isWebsiteChromeSearchCommand(text)) {
+    return false;
+  }
   try {
     const r = await fetch('/api/rfq/detect-intent', {
       method: 'POST',
@@ -2485,6 +2489,30 @@ async function isSupplierRfqIntent(text) {
     return /\b(distribut(or|ion)|seller|supplier|rfq|sourcing)\b/i.test(text) &&
       /\b(bottle|water|aquanity|indiamart|alibaba)\b/i.test(text);
   }
+}
+
+/** Website RPA: open [site] in new browser tab + site search (Chrome when using Chrome). */
+async function tryJarvisBrowserRpa(text, opts) {
+  if (!window.JarvisBrowserRpa) return false;
+  const rpa = await window.JarvisBrowserRpa.tryExecute(text);
+  if (!rpa || !rpa.handled) return false;
+
+  const voiceMode = opts && opts.voiceMode;
+  if (voiceMode) {
+    addVoiceLine('jarvis', rpa.message);
+    setOrbState('idle');
+  }
+
+  const el = addMsg('jarvis', '');
+  const bub = el.querySelector('.msg-bub');
+  const safeUrl = String(rpa.url || '').replace(/"/g, '&quot;');
+  bub.innerHTML =
+    escRfq(rpa.message).replace(/\n/g, '<br>') +
+    '<div style="margin-top:10px;font-size:11px">' +
+    '<a href="' + safeUrl + '" target="_blank" rel="noopener noreferrer" style="color:var(--c)">Open in browser ↗</a></div>';
+  if (voiceMode) speakReply(rpa.message);
+  document.getElementById('chat-msgs').scrollTop = 99999;
+  return true;
 }
 
 function rfqProgressMessage() {
@@ -2605,9 +2633,11 @@ async function processVoiceQuery(text) {
     if (adv.nextMessage) text = adv.nextMessage;
   }
 
+  addMsg('user', text);
+  if (await tryJarvisBrowserRpa(text, { voiceMode: true })) return;
+
   const rfqMode = await isSupplierRfqIntent(text);
   setOrbState('thinking');
-  addMsg('user', text);
   const el = addMsg('jarvis', '', true);
   if (rfqMode) {
     el.querySelector('.msg-bub').textContent = rfqProgressMessage();
@@ -2998,6 +3028,8 @@ function appendRfqDetailsToBubble(el, rfq) {
 async function askJarvis(text) {
   show('chat', document.getElementById('nav-chat'));
   addMsg('user', text);
+  if (await tryJarvisBrowserRpa(text, { voiceMode: false })) return;
+
   const el = addMsg('jarvis', '', true);
   const rfqMode = await isSupplierRfqIntent(text);
   if (rfqMode) {
