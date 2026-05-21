@@ -53,9 +53,19 @@ class JarvisForegroundService : Service() {
                 pausedForCapture = false
                 if (micEnabled) startListening() else stopListening()
                 JarvisEventBridge.send(if (micEnabled) "mic_on" else "mic_off")
+                startForeground(NOTIF_ID, buildNotification())
+                return START_STICKY
             }
-            ACTION_PAUSE_MIC -> pauseForCapture()
-            ACTION_RESUME_MIC -> resumeAfterCapture()
+            ACTION_PAUSE_MIC -> {
+                pauseForCapture()
+                startForeground(NOTIF_ID, buildNotification())
+                return START_STICKY
+            }
+            ACTION_RESUME_MIC -> {
+                resumeAfterCapture()
+                startForeground(NOTIF_ID, buildNotification())
+                return START_STICKY
+            }
             ACTION_START -> {
                 micEnabled = intent.getBooleanExtra(EXTRA_MIC_ON, false)
                 pausedForCapture = false
@@ -89,12 +99,20 @@ class JarvisForegroundService : Service() {
         }
     }
 
-    private fun pendingBroadcast(action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(this, JarvisFgActionReceiver::class.java).apply { this.action = action }
+    private fun pendingStop(): PendingIntent {
         return PendingIntent.getBroadcast(
             this,
-            requestCode,
-            intent,
+            PI_STOP,
+            Intent(this, JarvisFgStopReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun pendingToggleMic(): PendingIntent {
+        return PendingIntent.getBroadcast(
+            this,
+            PI_TOGGLE_MIC,
+            Intent(this, JarvisFgToggleMicReceiver::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
@@ -127,11 +145,7 @@ class JarvisForegroundService : Service() {
             builder.addAction(
                 android.R.drawable.ic_menu_view,
                 "Open $label",
-                AppLaunchHelper.pendingIntentForOpenApp(
-                    this,
-                    openPackage,
-                    openPackage.hashCode() xor PI_OPEN_APP
-                )
+                AppLaunchHelper.pendingIntentForOpenApp(this, openPackage)
             )
         }
 
@@ -139,12 +153,12 @@ class JarvisForegroundService : Service() {
             .addAction(
                 android.R.drawable.ic_btn_speak_now,
                 if (micEnabled) "Mic OFF" else "Mic ON",
-                pendingBroadcast(ACTION_TOGGLE_MIC, PI_TOGGLE_MIC)
+                pendingToggleMic()
             )
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                "Close",
-                pendingBroadcast(ACTION_STOP, PI_STOP)
+                "Stop JARVIS",
+                pendingStop()
             )
 
         return builder
@@ -363,13 +377,31 @@ class JarvisForegroundService : Service() {
         const val EXTRA_WAKE = "wake_word"
         const val EXTRA_VOICE_COMMAND = "voice_command_text"
 
-        private const val PI_OPEN_JARVIS = 10
-        private const val PI_TOGGLE_MIC = 11
-        private const val PI_STOP = 12
-        private const val PI_OPEN_APP = 13
+        private const val PI_STOP = 0x7F000001
+        private const val PI_TOGGLE_MIC = 0x7F000002
+        private const val PI_OPEN_JARVIS = 0x7F000003
 
         @Volatile var running = false
 
         @Volatile var micEnabled = false
+
+        fun stopCompletely(context: android.content.Context) {
+            running = false
+            micEnabled = false
+            val nm = context.getSystemService(NotificationManager::class.java)
+            nm.cancel(NOTIF_ID)
+            val stopIntent = Intent(context, JarvisForegroundService::class.java).apply {
+                action = ACTION_STOP
+            }
+            try {
+                context.startService(stopIntent)
+            } catch (_: Exception) {
+                try {
+                    context.stopService(Intent(context, JarvisForegroundService::class.java))
+                } catch (_: Exception) {
+                }
+            }
+            JarvisEventBridge.send("stopped")
+        }
     }
 }

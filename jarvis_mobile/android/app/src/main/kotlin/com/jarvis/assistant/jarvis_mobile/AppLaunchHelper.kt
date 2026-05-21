@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import kotlin.math.abs
 
 /**
  * Launch apps from background (foreground service) via MainActivity relay first (OxygenOS-friendly).
@@ -107,7 +108,12 @@ object AppLaunchHelper {
         return BackgroundLaunchResult(BackgroundLaunchMethod.NONE, false)
     }
 
-    fun pendingIntentForOpenApp(context: Context, packageName: String, requestCode: Int): PendingIntent {
+    /** Unique request code per package — never use low IDs (they collided with Stop/Mic PI). */
+    fun pendingIntentRequestForPackage(packageName: String): Int {
+        return 0x710000 + abs(packageName.hashCode() % 0x0FFF0)
+    }
+
+    fun pendingIntentForOpenApp(context: Context, packageName: String): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -115,12 +121,13 @@ object AppLaunchHelper {
                     Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             )
             putExtra(EXTRA_LAUNCH_PACKAGE, packageName)
+            data = Uri.parse("jarvis://open/${Uri.encode(packageName)}")
         }
         return PendingIntent.getActivity(
             context,
-            requestCode and 0xffff,
+            pendingIntentRequestForPackage(packageName),
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
 

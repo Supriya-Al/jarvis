@@ -82,7 +82,12 @@ object BackgroundVoiceCommands {
             ?: return BackgroundCommandResult("No installed app found for \"$target\", sir.")
 
         val launch = AppLaunchHelper.launchAppFromBackground(context, pkg)
-        val label = target.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        val label = try {
+            val info = pm.getApplicationInfo(pkg, 0)
+            pm.getApplicationLabel(info).toString().trim()
+        } catch (_: Exception) {
+            target.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
 
         val message = when {
             !launch.dispatched ->
