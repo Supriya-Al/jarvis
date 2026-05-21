@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="jarvis_accessibility_description">Lets JARVIS tap Send in WhatsApp and auto-fill login or register forms in apps (email and password). Enable once.</string>
+    <string name="jarvis_accessibility_description">Required for background voice to open apps on all phones (OnePlus, Samsung, etc.), tap Send in WhatsApp, and auto-fill login or register forms. Enable once.</string>
 </resources>

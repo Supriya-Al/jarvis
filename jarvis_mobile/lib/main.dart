@@ -344,10 +344,18 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     final mic = await Permission.microphone.request();
     if (!mic.isGranted) return;
     await JarvisFgService.start(micOn: true);
+    var status = 'JARVIS in notification — Mic ON. Use Mic OFF or Close (X) there.';
+    if (Platform.isAndroid) {
+      final a11y = await NativeLauncher.isAccessibilityEnabled();
+      if (!a11y) {
+        status +=
+            '\nFor auto-open apps on all phones: Settings → Accessibility → enable JARVIS.';
+      }
+    }
     setState(() {
       _fgRunning = true;
       _fgMicOn = true;
-      _status = 'JARVIS in notification — Mic ON. Use Mic OFF or Close (X) there.';
+      _status = status;
     });
   }
 

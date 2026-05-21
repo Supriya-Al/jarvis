@@ -23,6 +23,7 @@ object AppLaunchHelper {
 
     enum class BackgroundLaunchMethod {
         NONE,
+        ACCESSIBILITY,
         OPEN_RELAY,
         MAIN_RELAY,
         TRAMPOLINE_PENDING,
@@ -32,8 +33,9 @@ object AppLaunchHelper {
     data class BackgroundLaunchResult(
         val method: BackgroundLaunchMethod,
         val dispatched: Boolean,
-        /** True when startActivity ran from the foreground service (not only PendingIntent). */
-        val directStart: Boolean = false
+        /** True when launch is expected to appear without tapping the notification. */
+        val directStart: Boolean = false,
+        val usedAccessibility: Boolean = false
     )
 
     private val knownPackages = mapOf(
@@ -96,17 +98,30 @@ object AppLaunchHelper {
         }
         val appContext = context.applicationContext
 
+        if (JarvisAccessibilityHelper.isEnabled(appContext)) {
+            if (JarvisAccessibilityService.launchPackage(packageName)) {
+                Log.i(TAG, "auto launch ACCESSIBILITY pkg=$packageName")
+                return BackgroundLaunchResult(
+                    BackgroundLaunchMethod.ACCESSIBILITY,
+                    dispatched = true,
+                    directStart = true,
+                    usedAccessibility = true
+                )
+            }
+            Log.w(TAG, "accessibility launch failed pkg=$packageName, trying relay")
+        }
+
         if (launchViaOpenAppRelayDirect(context, packageName)) {
             Log.i(TAG, "auto launch OPEN_RELAY direct pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.OPEN_RELAY, true, directStart = true)
+            return BackgroundLaunchResult(BackgroundLaunchMethod.OPEN_RELAY, true, directStart = false)
         }
         if (launchViaTrampolineDirect(context, packageName)) {
             Log.i(TAG, "auto launch TRAMPOLINE direct pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.TRAMPOLINE_DIRECT, true, directStart = true)
+            return BackgroundLaunchResult(BackgroundLaunchMethod.TRAMPOLINE_DIRECT, true, directStart = false)
         }
         if (launchViaMainActivityRelayDirect(context, packageName)) {
             Log.i(TAG, "auto launch MAIN_RELAY direct pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.MAIN_RELAY, true, directStart = true)
+            return BackgroundLaunchResult(BackgroundLaunchMethod.MAIN_RELAY, true, directStart = false)
         }
         if (launchViaMainActivityRelayPending(appContext, packageName)) {
             Log.i(TAG, "launch pending MAIN_RELAY pkg=$packageName")

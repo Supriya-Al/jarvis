@@ -89,7 +89,12 @@ object BackgroundVoiceCommands {
             target.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
         }
 
+        val a11yEnabled = JarvisAccessibilityHelper.isEnabled(context)
         val message = when {
+            launch.usedAccessibility ->
+                "Opening $label, sir."
+            !launch.dispatched && !a11yEnabled ->
+                "Enable JARVIS in Settings → Accessibility for auto-open on all phones, sir. Tap \"Open $label\" below."
             !launch.dispatched ->
                 "Couldn't auto-open. Tap \"Open $label\" below, sir."
             launch.directStart ->
@@ -98,10 +103,12 @@ object BackgroundVoiceCommands {
                 "Opening $label, sir. Tap \"Open $label\" if it doesn't appear."
         }
 
+        val needsTapButton = !launch.usedAccessibility
+
         return BackgroundCommandResult(
             message = message,
-            openPackage = pkg,
-            openLabel = label
+            openPackage = if (needsTapButton) pkg else null,
+            openLabel = if (needsTapButton) label else null
         )
     }
 }
