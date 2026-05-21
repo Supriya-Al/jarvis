@@ -23,6 +23,7 @@ object AppLaunchHelper {
 
     enum class BackgroundLaunchMethod {
         NONE,
+        OPEN_RELAY,
         MAIN_RELAY,
         TRAMPOLINE_PENDING,
         TRAMPOLINE_DIRECT
@@ -95,13 +96,17 @@ object AppLaunchHelper {
         }
         val appContext = context.applicationContext
 
-        if (launchViaMainActivityRelayDirect(context, packageName)) {
-            Log.i(TAG, "auto launch MAIN_RELAY direct pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.MAIN_RELAY, true, directStart = true)
+        if (launchViaOpenAppRelayDirect(context, packageName)) {
+            Log.i(TAG, "auto launch OPEN_RELAY direct pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.OPEN_RELAY, true, directStart = true)
         }
         if (launchViaTrampolineDirect(context, packageName)) {
             Log.i(TAG, "auto launch TRAMPOLINE direct pkg=$packageName")
             return BackgroundLaunchResult(BackgroundLaunchMethod.TRAMPOLINE_DIRECT, true, directStart = true)
+        }
+        if (launchViaMainActivityRelayDirect(context, packageName)) {
+            Log.i(TAG, "auto launch MAIN_RELAY direct pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.MAIN_RELAY, true, directStart = true)
         }
         if (launchViaMainActivityRelayPending(appContext, packageName)) {
             Log.i(TAG, "launch pending MAIN_RELAY pkg=$packageName")
@@ -138,7 +143,21 @@ object AppLaunchHelper {
         }
     }
 
-    /** Best for OxygenOS: bring JARVIS forward and open target immediately. */
+    /** Fast path: tiny relay activity (no Flutter) — best on OxygenOS/OnePlus. */
+    private fun launchViaOpenAppRelayDirect(context: Context, packageName: String): Boolean {
+        val intent = Intent(context.applicationContext, OpenAppRelayActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+            putExtra(EXTRA_LAUNCH_PACKAGE, packageName)
+            data = Uri.parse("jarvis://relay/${Uri.encode(packageName)}")
+        }
+        return startActivityFromBackground(context, intent)
+    }
+
     fun launchViaMainActivityRelayDirect(context: Context, packageName: String): Boolean {
         val intent = Intent(context.applicationContext, MainActivity::class.java).apply {
             addFlags(
@@ -184,11 +203,11 @@ object AppLaunchHelper {
     }
 
     fun pendingIntentForOpenApp(context: Context, packageName: String): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
+        val intent = Intent(context, OpenAppRelayActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
             )
             putExtra(EXTRA_LAUNCH_PACKAGE, packageName)
             data = Uri.parse("jarvis://open/${Uri.encode(packageName)}")
@@ -239,6 +258,10 @@ object AppLaunchHelper {
     fun launchPackageDirect(context: Context, packageName: String): Boolean {
         val pm = context.packageManager
         val launch = buildLaunchIntent(pm, packageName) ?: return false
+        if (launch.resolveActivity(pm) == null) {
+            Log.w(TAG, "launchPackageDirect: no activity for $packageName")
+            return false
+        }
         launch.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or

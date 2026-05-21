@@ -100,7 +100,7 @@ object BackgroundVoiceCommands {
 
         return BackgroundCommandResult(
             message = message,
-            openPackage = if (launch.directStart) null else pkg,
+            openPackage = pkg,
             openLabel = label
         )
     }

@@ -86,16 +86,27 @@ class JarvisForegroundService : Service() {
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "JARVIS Assistant",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Background voice — mic on/off from notification"
-                setShowBadge(false)
-            }
             val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "JARVIS Assistant",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Background voice — mic on/off from notification"
+                    setShowBadge(false)
+                }
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_COMMAND_ID,
+                    "JARVIS Open App",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Shows when opening an app from voice"
+                    setShowBadge(false)
+                }
+            )
         }
     }
 
@@ -117,6 +128,23 @@ class JarvisForegroundService : Service() {
         )
     }
 
+    private fun pendingOpenAppRelay(packageName: String): PendingIntent {
+        val intent = Intent(this, OpenAppRelayActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            )
+            putExtra(AppLaunchHelper.EXTRA_LAUNCH_PACKAGE, packageName)
+        }
+        return PendingIntent.getActivity(
+            this,
+            AppLaunchHelper.pendingIntentRequestForPackage(packageName),
+            intent,
+            PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun buildNotificationBuilder(
         title: String,
         text: String,
@@ -132,7 +160,11 @@ class JarvisForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val useCommandChannel = !openPackage.isNullOrBlank()
+        val builder = NotificationCompat.Builder(
+            this,
+            if (useCommandChannel) CHANNEL_COMMAND_ID else CHANNEL_ID
+        )
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -142,10 +174,14 @@ class JarvisForegroundService : Service() {
 
         if (!openPackage.isNullOrBlank()) {
             val label = openLabel?.takeIf { it.isNotBlank() } ?: "App"
+            val openPi = pendingOpenAppRelay(openPackage)
+            builder.setFullScreenIntent(openPi, true)
+            builder.setPriority(NotificationCompat.PRIORITY_HIGH)
+            builder.setCategory(NotificationCompat.CATEGORY_CALL)
             builder.addAction(
                 android.R.drawable.ic_menu_view,
                 "Open $label",
-                AppLaunchHelper.pendingIntentForOpenApp(this, openPackage)
+                openPi
             )
         }
 
@@ -367,6 +403,7 @@ class JarvisForegroundService : Service() {
 
     companion object {
         const val CHANNEL_ID = "jarvis_fg_v2"
+        const val CHANNEL_COMMAND_ID = "jarvis_fg_command_v1"
         const val NOTIF_ID = 61002
         const val ACTION_START = "com.jarvis.assistant.FG_START"
         const val ACTION_STOP = "com.jarvis.assistant.FG_STOP"
