@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="jarvis_accessibility_description">Required for background voice to open apps on all phones (OnePlus, Samsung, etc.), tap Send in WhatsApp, and auto-fill login or register forms. Enable once.</string>
+    <string name="jarvis_accessibility_description">Opens apps from background voice, taps Send in WhatsApp, and fills login forms. If sideloaded: App info → menu → Allow restricted settings first, then turn this ON.</string>
 </resources>

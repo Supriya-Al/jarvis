@@ -90,11 +90,18 @@ object BackgroundVoiceCommands {
         }
 
         val a11yEnabled = JarvisAccessibilityHelper.isEnabled(context)
+        val autoLaunched = launch.usedAccessibility ||
+            launch.method == AppLaunchHelper.BackgroundLaunchMethod.HOST_RELAY ||
+            launch.method == AppLaunchHelper.BackgroundLaunchMethod.TASKER
+        val needsTapButton = !autoLaunched
+
         val message = when {
             launch.usedAccessibility ->
                 "Opening $label, sir."
             !launch.dispatched && !a11yEnabled ->
-                "Enable JARVIS in Settings → Accessibility for auto-open on all phones, sir. Tap \"Open $label\" below."
+                "Enable JARVIS in Accessibility + allow Display over other apps for auto-open, sir. Tap \"Open $label\" or the floating button."
+            needsTapButton && !JarvisOpenOverlay.canDraw(context) ->
+                "Opening $label — allow Display over other apps for JARVIS, or tap \"Open $label\" in the notification."
             !launch.dispatched ->
                 "Couldn't auto-open. Tap \"Open $label\" below, sir."
             launch.directStart ->
@@ -103,7 +110,11 @@ object BackgroundVoiceCommands {
                 "Opening $label, sir. Tap \"Open $label\" if it doesn't appear."
         }
 
-        val needsTapButton = !launch.usedAccessibility
+        if (needsTapButton) {
+            JarvisOpenOverlay.show(context, label, pkg)
+        } else {
+            JarvisOpenOverlay.dismiss()
+        }
 
         return BackgroundCommandResult(
             message = message,

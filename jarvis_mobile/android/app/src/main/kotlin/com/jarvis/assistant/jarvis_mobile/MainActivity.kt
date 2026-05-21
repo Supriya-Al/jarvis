@@ -24,6 +24,12 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         relayHandled = handleBackgroundLaunchRelay()
+        collapseNotificationShade()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        collapseNotificationShade()
     }
 
     private val launcherChannel = "com.jarvis.assistant/app_launcher"
@@ -138,6 +144,10 @@ class MainActivity : FlutterActivity() {
                         bringToForeground()
                         result.success(true)
                     }
+                    "collapseNotificationShade" -> {
+                        collapseNotificationShade()
+                        result.success(true)
+                    }
                     "sendWhatsApp" -> {
                         val phone = call.argument<String>("phone") ?: ""
                         val text = call.argument<String>("text") ?: ""
@@ -147,9 +157,16 @@ class MainActivity : FlutterActivity() {
                     "isAccessibilityEnabled" -> {
                         result.success(JarvisAccessibilityHelper.isEnabled(this))
                     }
+                    "isRestrictedSettingsAllowed" -> {
+                        result.success(JarvisAccessibilityHelper.isRestrictedSettingsAllowed(this))
+                    }
                     "openAccessibilitySettings" -> {
-                        JarvisAccessibilityHelper.openSettings(this)
-                        result.success(true)
+                        JarvisAccessibilityHelper.openSetup(this)
+                        result.success(JarvisAccessibilityHelper.setupHint(this))
+                    }
+                    "openAccessibilitySetup" -> {
+                        JarvisAccessibilityHelper.openSetup(this)
+                        result.success(JarvisAccessibilityHelper.setupHint(this))
                     }
                     "armAccountAutomation" -> {
                         val email = call.argument<String>("email") ?: ""
@@ -210,9 +227,19 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        collapseNotificationShade()
         if (!relayHandled) {
             relayHandled = handleBackgroundLaunchRelay()
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) collapseNotificationShade()
+    }
+
+    private fun collapseNotificationShade() {
+        NotificationShadeController.collapseOnForeground(this)
     }
 
     /**
@@ -234,6 +261,7 @@ class MainActivity : FlutterActivity() {
         )
 
         AppLaunchHelper.launchPackageDirect(this, pkg)
+        NotificationShadeController.collapseOnForeground(this)
         Handler(Looper.getMainLooper()).postDelayed({
             try {
                 moveTaskToBack(true)
@@ -244,6 +272,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun startForegroundService(micOn: Boolean) {
+        if (!JarvisOpenOverlay.canDraw(this)) {
+            JarvisOpenOverlay.openOverlaySettings(this)
+        }
         val intent = Intent(this, JarvisForegroundService::class.java).apply {
             action = JarvisForegroundService.ACTION_START
             putExtra(JarvisForegroundService.EXTRA_MIC_ON, micOn)
@@ -312,6 +343,9 @@ class MainActivity : FlutterActivity() {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         startActivity(intent)
+        Handler(Looper.getMainLooper()).postDelayed({
+            collapseNotificationShade()
+        }, 120)
     }
 
     /** Background voice: find contact on device and auto-dial. */

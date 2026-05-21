@@ -2,6 +2,7 @@ package com.jarvis.assistant.jarvis_mobile
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -31,16 +32,35 @@ class JarvisAccessibilityService : AccessibilityService() {
         /**
          * Opens an app from background (bell mic). Works on OxygenOS/Samsung/etc. when FGS startActivity is blocked.
          */
-        fun launchPackage(packageName: String, timeoutMs: Long = 2500L): Boolean {
-            val svc = instance ?: return false
-            val latch = CountDownLatch(1)
-            var ok = false
-            Handler(Looper.getMainLooper()).post {
-                ok = svc.launchPackageOnMainThread(packageName)
-                latch.countDown()
+        fun launchPackage(packageName: String, timeoutMs: Long = 2800L): Boolean {
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+            waitLoop@ while (SystemClock.elapsedRealtime() < deadline) {
+                val svc = instance
+                if (svc == null) {
+                    Thread.sleep(120)
+                    continue@waitLoop
+                }
+                val latch = CountDownLatch(1)
+                var ok = false
+                Handler(Looper.getMainLooper()).post {
+                    ok = svc.launchPackageOnMainThread(packageName)
+                    latch.countDown()
+                }
+                latch.await(2200, TimeUnit.MILLISECONDS)
+                if (ok) return true
+                Thread.sleep(150)
             }
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            return ok
+            return false
+        }
+
+        /** Collapse the notification shade so the opened app is fully visible (needs accessibility ON). */
+        fun dismissNotificationShade(): Boolean {
+            val svc = instance ?: return false
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                svc.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            } else {
+                svc.performGlobalAction(GLOBAL_ACTION_BACK)
+            }
         }
 
         fun armWhatsAppSend(timeoutMs: Long = 15000L) {
@@ -97,6 +117,10 @@ class JarvisAccessibilityService : AccessibilityService() {
         )
         return try {
             startActivity(intent)
+            NotificationShadeController.collapseOnForeground(this)
+            Handler(Looper.getMainLooper()).postDelayed({
+                NotificationShadeController.collapseOnForeground(this)
+            }, 350)
             Log.i(TAG, "launched $packageName from accessibility")
             true
         } catch (e: Exception) {

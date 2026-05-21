@@ -24,6 +24,9 @@ object AppLaunchHelper {
     enum class BackgroundLaunchMethod {
         NONE,
         ACCESSIBILITY,
+        HOST_RELAY,
+        PENDING_RELAY,
+        TASKER,
         OPEN_RELAY,
         MAIN_RELAY,
         TRAMPOLINE_PENDING,
@@ -98,17 +101,29 @@ object AppLaunchHelper {
         }
         val appContext = context.applicationContext
 
-        if (JarvisAccessibilityHelper.isEnabled(appContext)) {
-            if (JarvisAccessibilityService.launchPackage(packageName)) {
-                Log.i(TAG, "auto launch ACCESSIBILITY pkg=$packageName")
-                return BackgroundLaunchResult(
-                    BackgroundLaunchMethod.ACCESSIBILITY,
-                    dispatched = true,
-                    directStart = true,
-                    usedAccessibility = true
-                )
-            }
-            Log.w(TAG, "accessibility launch failed pkg=$packageName, trying relay")
+        if (tryAccessibilityLaunch(appContext, packageName)) {
+            Log.i(TAG, "auto launch ACCESSIBILITY pkg=$packageName")
+            return BackgroundLaunchResult(
+                BackgroundLaunchMethod.ACCESSIBILITY,
+                dispatched = true,
+                directStart = true,
+                usedAccessibility = true
+            )
+        }
+
+        if (BackgroundLaunchHostActivity.launchPackage(context, packageName)) {
+            Log.i(TAG, "auto launch HOST_RELAY pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.HOST_RELAY, true, directStart = true)
+        }
+
+        if (fireOpenRelayPending(appContext, packageName)) {
+            Log.i(TAG, "auto launch PENDING_RELAY pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.PENDING_RELAY, true, directStart = false)
+        }
+
+        if (launchViaTasker(appContext, packageName)) {
+            Log.i(TAG, "auto launch TASKER pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.TASKER, true, directStart = true)
         }
 
         if (launchViaOpenAppRelayDirect(context, packageName)) {
@@ -133,6 +148,44 @@ object AppLaunchHelper {
         }
         Log.w(TAG, "all background launch paths failed pkg=$packageName")
         return BackgroundLaunchResult(BackgroundLaunchMethod.NONE, false)
+    }
+
+    /** Programmatically trigger the same path as tapping "Open app" on the notification. */
+    fun fireOpenRelayPending(context: Context, packageName: String): Boolean {
+        return try {
+            val pi = pendingIntentForOpenApp(context.applicationContext, packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                opts.pendingIntentBackgroundActivityStartMode =
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                pi.send(null, 0, null, null, null, null, opts.toBundle())
+            } else {
+                pi.send()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "fireOpenRelayPending failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun tryAccessibilityLaunch(appContext: Context, packageName: String): Boolean {
+        if (!JarvisAccessibilityHelper.isEnabled(appContext)) return false
+        repeat(4) { attempt ->
+            if (JarvisAccessibilityService.launchPackage(packageName, 2800L)) return true
+            if (attempt < 3) Thread.sleep(180)
+        }
+        Log.w(TAG, "accessibility launch failed pkg=$packageName")
+        return false
+    }
+
+    private fun launchViaTasker(context: Context, packageName: String): Boolean {
+        if (!TaskerBridge.isTaskerInstalled(context.packageManager)) return false
+        return TaskerBridge.runTask(
+            context,
+            "Jarvis_Open_App",
+            mapOf("package" to packageName, "app" to packageName)
+        )
     }
 
     private fun balOptions(): Bundle? {

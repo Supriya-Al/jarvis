@@ -26,6 +26,8 @@ class JarvisForegroundService : Service() {
     private var speechThisCycle = false
     private var skipNextCloudCapture = false
     private var lastCommandAt = 0L
+    private val notifHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var restoreNotifRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -42,6 +44,8 @@ class JarvisForegroundService : Service() {
                 running = false
                 micEnabled = false
                 pausedForCapture = false
+                BackgroundLaunchHostActivity.stop(this)
+                JarvisOpenOverlay.dismiss()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
                 stopSelf()
@@ -69,8 +73,12 @@ class JarvisForegroundService : Service() {
             ACTION_START -> {
                 micEnabled = intent.getBooleanExtra(EXTRA_MIC_ON, false)
                 pausedForCapture = false
+                BackgroundLaunchHostActivity.ensureRunning(this)
                 if (micEnabled) startListening()
             }
+        }
+        if (running || intent?.action == ACTION_START) {
+            BackgroundLaunchHostActivity.ensureRunning(this)
         }
         val notification = buildNotification()
         startForeground(NOTIF_ID, notification)
@@ -78,6 +86,7 @@ class JarvisForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        restoreNotifRunnable?.let { notifHandler.removeCallbacks(it) }
         stopListening()
         running = false
         micEnabled = false
@@ -251,6 +260,22 @@ class JarvisForegroundService : Service() {
         nm.notify(NOTIF_ID, notification)
     }
 
+    /** After open-app / call, revert to normal mic notification and close the shade. */
+    private fun scheduleRestoreDefaultNotification(delayMs: Long) {
+        restoreNotifRunnable?.let { notifHandler.removeCallbacks(it) }
+        val collapseDelay = (delayMs * 0.45).toLong().coerceAtLeast(200L)
+        notifHandler.postDelayed({
+            NotificationShadeController.collapseOnForeground(this)
+        }, collapseDelay)
+        val restore = Runnable {
+            JarvisOpenOverlay.dismiss()
+            NotificationShadeController.collapseOnForeground(this)
+            updateNotification()
+        }
+        restoreNotifRunnable = restore
+        notifHandler.postDelayed(restore, delayMs)
+    }
+
     private fun isWakeOnly(phrase: String): Boolean {
         val t = BackgroundVoiceCommands.fixTypos(phrase).lowercase()
             .replace(Regex("^(?:hey|hay|hello)\\s+jarvis[,\\s]*"), "")
@@ -354,12 +379,18 @@ class JarvisForegroundService : Service() {
         if (nativeResult != null) {
             lastCommandAt = now
             skipNextCloudCapture = true
+            val openPkg = nativeResult.openPackage
+            if (!openPkg.isNullOrBlank()) {
+                AppLaunchHelper.fireOpenRelayPending(this, openPkg)
+            }
             showStatusInNotification(
                 nativeResult.message,
                 nativeResult.openPackage,
                 nativeResult.openLabel
             )
             JarvisEventBridge.send("bg_result:${nativeResult.message}")
+            val restoreDelay = if (nativeResult.openPackage.isNullOrBlank()) 900L else 7000L
+            scheduleRestoreDefaultNotification(restoreDelay)
             scheduleResumeListen(1400)
             return
         }
@@ -374,6 +405,7 @@ class JarvisForegroundService : Service() {
             }
             showStatusInNotification(hint)
             JarvisEventBridge.send("bg_status:$hint")
+            scheduleRestoreDefaultNotification(2200)
             scheduleResumeListen(400)
             return
         }
@@ -384,6 +416,7 @@ class JarvisForegroundService : Service() {
         val hint = "Not understood. Say: open YouTube, call Mom"
         showStatusInNotification(hint)
         JarvisEventBridge.send("bg_status:$hint")
+        scheduleRestoreDefaultNotification(2800)
         scheduleResumeListen(800)
     }
 
@@ -425,6 +458,8 @@ class JarvisForegroundService : Service() {
         fun stopCompletely(context: android.content.Context) {
             running = false
             micEnabled = false
+            BackgroundLaunchHostActivity.stop(context)
+            JarvisOpenOverlay.dismiss()
             val nm = context.getSystemService(NotificationManager::class.java)
             nm.cancel(NOTIF_ID)
             val stopIntent = Intent(context, JarvisForegroundService::class.java).apply {

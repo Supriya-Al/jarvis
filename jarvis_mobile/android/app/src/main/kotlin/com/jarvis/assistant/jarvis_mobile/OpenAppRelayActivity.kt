@@ -41,8 +41,10 @@ class OpenAppRelayActivity : Activity() {
             return
         }
 
+        NotificationShadeController.collapseOnForeground(this)
         handler.post {
             val ok = AppLaunchHelper.launchPackageDirect(this@OpenAppRelayActivity, pkg)
+            NotificationShadeController.collapseOnForeground(this@OpenAppRelayActivity)
             Log.i(TAG, "open pkg=$pkg ok=$ok")
             handler.postDelayed({
                 finish()

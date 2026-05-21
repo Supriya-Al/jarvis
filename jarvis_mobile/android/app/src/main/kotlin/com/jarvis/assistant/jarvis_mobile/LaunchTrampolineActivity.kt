@@ -40,6 +40,7 @@ class LaunchTrampolineActivity : Activity() {
         } else {
             intent.getParcelableExtra(EXTRA_FORWARD_INTENT)
         }
+        NotificationShadeController.collapseOnForeground(this)
         if (forward != null) {
             forward.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
@@ -53,6 +54,7 @@ class LaunchTrampolineActivity : Activity() {
                 AppLaunchHelper.launchPackageDirect(this, pkg)
             }
         }
+        NotificationShadeController.collapseOnForeground(this)
 
         handler.postDelayed({
             finish()

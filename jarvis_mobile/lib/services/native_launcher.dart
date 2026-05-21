@@ -130,9 +130,32 @@ class NativeLauncher {
     }
   }
 
-  static Future<void> openAccessibilitySettings() async {
+  static Future<bool> isRestrictedSettingsAllowed() async {
     try {
-      await _channel.invokeMethod<void>('openAccessibilitySettings');
+      return await _channel.invokeMethod<bool>('isRestrictedSettingsAllowed') ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Opens App info (restricted APK) or Accessibility list; returns setup steps.
+  static Future<String> openAccessibilitySetup() async {
+    try {
+      return await _channel.invokeMethod<String>('openAccessibilitySetup') ??
+          'Settings → Accessibility → JARVIS → ON.';
+    } catch (_) {
+      return 'Settings → Accessibility → JARVIS → ON.';
+    }
+  }
+
+  static Future<void> openAccessibilitySettings() async {
+    await openAccessibilitySetup();
+  }
+
+  /// Collapse the system notification shade (status bar panel).
+  static Future<void> collapseNotificationShade() async {
+    try {
+      await _channel.invokeMethod<void>('collapseNotificationShade');
     } catch (_) {}
   }
 

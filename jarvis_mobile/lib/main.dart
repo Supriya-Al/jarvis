@@ -89,6 +89,13 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     _listenAuthDeepLink();
     _listenForegroundEvents();
     _syncForegroundState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _collapseNotificationShade());
+  }
+
+  void _collapseNotificationShade() {
+    if (Platform.isAndroid) {
+      NativeLauncher.collapseNotificationShade();
+    }
   }
 
   @override
@@ -186,6 +193,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _collapseNotificationShade();
       _silentAuthOnly();
       _syncForegroundState();
     }
@@ -347,9 +355,20 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     var status = 'JARVIS in notification — Mic ON. Use Mic OFF or Close (X) there.';
     if (Platform.isAndroid) {
       final a11y = await NativeLauncher.isAccessibilityEnabled();
-      if (!a11y) {
+      final restrictedOk = await NativeLauncher.isRestrictedSettingsAllowed();
+      if (!a11y && !restrictedOk) {
+        final hint = await NativeLauncher.openAccessibilitySetup();
+        status =
+            '$hint\n\nUntil accessibility is ON: allow Display over other apps, '
+            'then use the floating Open button after voice commands.';
+      } else if (!a11y) {
         status +=
-            '\nFor auto-open apps on all phones: Settings → Accessibility → enable JARVIS.';
+            '\nAuto-open: Settings → Accessibility → Downloaded apps → JARVIS ON.';
+        status +=
+            '\nAlso allow Display over other apps (floating Open button backup).';
+      } else {
+        status +=
+            '\nAllow Display over other apps if an app does not open automatically.';
       }
     }
     setState(() {
