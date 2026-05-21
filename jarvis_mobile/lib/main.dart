@@ -111,11 +111,23 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
             _busy = false;
             _status = msg;
           });
-          await _tts.speak(msg.length > 100 ? '${msg.substring(0, 100)}…' : msg);
+          // No TTS while bell mic is on — avoids mic/speaker conflict with Android STT.
+          if (!_fgRunning || !_fgMicOn) {
+            await _tts.speak(msg.length > 100 ? '${msg.substring(0, 100)}…' : msg);
+          }
+        }
+        return;
+      }
+      if (event.startsWith('bg_status:')) {
+        final msg = event.substring('bg_status:'.length).trim();
+        if (msg.isNotEmpty && mounted) {
+          setState(() => _status = msg);
         }
         return;
       }
       if (event.startsWith('voice_command:')) {
+        // Legacy fallback — native service should handle commands; avoid cloud mic grab.
+        if (_fgRunning && _fgMicOn) return;
         final cmd = event.substring('voice_command:'.length).trim();
         if (cmd.isNotEmpty) await _handleBackgroundVoice(cmd);
         return;
@@ -141,9 +153,18 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
           });
           break;
         case 'capture_cloud':
-          await _handleBackgroundCloudCapture();
+          // Disabled when bell is on — cloud STT conflicts with Android recognizer.
+          if (!_fgRunning || !_fgMicOn) {
+            await _handleBackgroundCloudCapture();
+          }
           break;
         case 'wake':
+          if (_fgRunning && _fgMicOn) {
+            if (mounted) {
+              setState(() => _status = 'Listening… say: open YouTube, call Mom');
+            }
+            break;
+          }
           await _onHeyJarvisFromBackground();
           break;
       }
@@ -322,12 +343,14 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   }
 
   Future<void> _onHeyJarvisFromBackground() async {
+    if (_fgRunning && _fgMicOn) return;
     if (_busy || _recording || _continuousMic) return;
     if (mounted) setState(() => _status = 'Hey Jarvis — speak your command…');
     await _startAutoListen(wakeMode: true);
   }
 
   Future<void> _handleBackgroundCloudCapture() async {
+    if (_fgRunning && _fgMicOn) return;
     if (_busy || _recording || _continuousMic) return;
     await _startAutoListen(wakeMode: true, backgroundCapture: true);
   }
@@ -342,7 +365,9 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         _status = msg;
       });
     }
-    await _tts.speak(msg.length > 120 ? '${msg.substring(0, 120)}…' : msg);
+    if (!_fgRunning || !_fgMicOn) {
+      await _tts.speak(msg.length > 120 ? '${msg.substring(0, 120)}…' : msg);
+    }
   }
 
   bool _isLocalOpenCommand(String text) {
@@ -352,6 +377,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   }
 
   Future<void> _handleBackgroundVoice(String nativeHint) async {
+    if (_fgRunning && _fgMicOn) return;
     if (_busy || _recording || _continuousMic) return;
     _busy = true;
     await _pauseForegroundMicForCapture();
@@ -411,6 +437,14 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     if (!_voiceReady) return;
     if (_busy && !_recording) return;
 
+    // Bell mic ON = Android listens only; never grab mic for cloud STT.
+    if (_fgRunning && _fgMicOn && !_continuousMic) {
+      if (mounted) {
+        setState(() => _status = 'Background mic active — use bell, or tap in-app mic (pauses bell)');
+      }
+      return;
+    }
+
     await _tts.stop();
     await _pauseForegroundMicForCapture();
     await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -450,7 +484,16 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     if (_busy) return;
 
     _continuousMic = true;
-    await _pauseForegroundMicForCapture();
+    // In-app cloud mic: stop bell service so only one listener owns the mic.
+    if (_fgRunning) {
+      await JarvisFgService.stop();
+      setState(() {
+        _fgRunning = false;
+        _fgMicOn = false;
+      });
+    } else {
+      await _pauseForegroundMicForCapture();
+    }
     await _startAutoListen();
   }
 
@@ -499,10 +542,19 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         await _resumeForegroundMicAfterCapture();
         return;
       }
-      if (backgroundCapture && CallVoice.shouldHandle(cmd)) {
-        await _tryBackgroundCall(cmd);
-        await _resumeForegroundMicAfterCapture();
-        return;
+      if (backgroundCapture) {
+        if (_fgRunning && _fgMicOn) {
+          setState(() {
+            _busy = false;
+            _status = 'Use bell mic for background, sir.';
+          });
+          return;
+        }
+        if (CallVoice.shouldHandle(cmd)) {
+          await _tryBackgroundCall(cmd);
+          await _resumeForegroundMicAfterCapture();
+          return;
+        }
       }
 
       await _handleVoiceCommand(cmd);

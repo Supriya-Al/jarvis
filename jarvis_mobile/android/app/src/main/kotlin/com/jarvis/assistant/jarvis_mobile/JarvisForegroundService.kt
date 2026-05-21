@@ -144,7 +144,7 @@ class JarvisForegroundService : Service() {
         nm.notify(NOTIF_ID, buildNotification())
     }
 
-    /** Release mic for Flutter cloud STT (Gemini). */
+    /** Release mic for in-app cloud STT only (never used from background voice path). */
     private fun pauseForCapture() {
         pausedForCapture = true
         stopListening()
@@ -154,6 +154,64 @@ class JarvisForegroundService : Service() {
     private fun resumeAfterCapture() {
         pausedForCapture = false
         if (micEnabled && running) startListening()
+    }
+
+    /** Wait for speaker/mic to free before Android SpeechRecognizer restarts. */
+    private fun scheduleResumeListen(delayMs: Long) {
+        android.os.Handler(mainLooper).postDelayed({
+            if (micEnabled && running && !pausedForCapture) {
+                resumeAfterCapture()
+            }
+        }, delayMs)
+    }
+
+    private fun showStatusInNotification(message: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        val title = if (micEnabled) "JARVIS — Mic ON" else "JARVIS — Mic OFF"
+        val updated = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this, 0,
+                    Intent(this, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            .addAction(
+                android.R.drawable.ic_btn_speak_now,
+                if (micEnabled) "Mic OFF" else "Mic ON",
+                PendingIntent.getService(
+                    this, 1,
+                    Intent(this, JarvisForegroundService::class.java).apply {
+                        action = ACTION_TOGGLE_MIC
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Close",
+                PendingIntent.getService(
+                    this, 2,
+                    Intent(this, JarvisForegroundService::class.java).apply { action = ACTION_STOP },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            .build()
+        nm.notify(NOTIF_ID, updated)
+    }
+
+    private fun isWakeOnly(phrase: String): Boolean {
+        val t = BackgroundVoiceCommands.fixTypos(phrase).lowercase()
+            .replace(Regex("^(?:hey|hay|hello)\\s+jarvis[,\\s]*"), "")
+            .trim()
+        return t.isEmpty() || t in setOf("jarvis", "hey jarvis", "hay jarvis", "hello jarvis")
     }
 
     private fun startListening() {
@@ -244,39 +302,41 @@ class JarvisForegroundService : Service() {
         val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
         val best = list.firstOrNull()?.trim() ?: return
         val t = best.lowercase()
-        if (t.contains("hey jarvis") || t.contains("hay jarvis") || t.contains("hello jarvis")) {
-            skipNextCloudCapture = true
-            JarvisEventBridge.send("wake")
-            val launch = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_WAKE, true)
-            }
-            startActivity(launch)
-            return
-        }
-
         val now = System.currentTimeMillis()
         if (now - lastCommandAt < 2000) return
 
+        // Native only — never start Flutter cloud STT/TTS from background (mic conflict).
         val nativeMsg = BackgroundVoiceCommands.tryHandle(this, best)
         if (nativeMsg != null) {
             lastCommandAt = now
             skipNextCloudCapture = true
+            showStatusInNotification(nativeMsg)
             JarvisEventBridge.send("bg_result:$nativeMsg")
+            scheduleResumeListen(1400)
+            return
+        }
+
+        if (t.contains("hey jarvis") || t.contains("hay jarvis") || t.contains("hello jarvis")) {
+            skipNextCloudCapture = true
+            lastCommandAt = now
+            val hint = if (isWakeOnly(best)) {
+                "Listening… say: open YouTube, call Mom"
+            } else {
+                "Try: open YouTube, call Mom, open WhatsApp"
+            }
+            showStatusInNotification(hint)
+            JarvisEventBridge.send("bg_status:$hint")
+            scheduleResumeListen(400)
             return
         }
 
         if (!looksLikeVoiceCommand(best)) return
         lastCommandAt = now
         skipNextCloudCapture = true
-        JarvisEventBridge.send("voice_command:$best")
-        val launch = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_VOICE_COMMAND, best)
-        }
-        startActivity(launch)
+        val hint = "Not understood. Say: open YouTube, call Mom"
+        showStatusInNotification(hint)
+        JarvisEventBridge.send("bg_status:$hint")
+        scheduleResumeListen(800)
     }
 
     private fun looksLikeVoiceCommand(text: String): Boolean {
