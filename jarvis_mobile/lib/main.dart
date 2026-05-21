@@ -19,6 +19,7 @@ import 'services/browser_intent.dart';
 import 'services/call_voice.dart';
 import 'services/jarvis_automation.dart';
 import 'services/jarvis_fg_service.dart';
+import 'services/native_launcher.dart';
 import 'services/jarvis_stt.dart';
 import 'services/jarvis_tts.dart';
 import 'services/rfq_supplier_voice.dart';
@@ -103,6 +104,17 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   void _listenForegroundEvents() {
     _fgSub = JarvisFgService.events.listen((event) async {
       if (!mounted) return;
+      if (event.startsWith('bg_result:')) {
+        final msg = event.substring('bg_result:'.length).trim();
+        if (msg.isNotEmpty) {
+          setState(() {
+            _busy = false;
+            _status = msg;
+          });
+          await _tts.speak(msg.length > 100 ? '${msg.substring(0, 100)}…' : msg);
+        }
+        return;
+      }
       if (event.startsWith('voice_command:')) {
         final cmd = event.substring('voice_command:'.length).trim();
         if (cmd.isNotEmpty) await _handleBackgroundVoice(cmd);
@@ -333,6 +345,12 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     await _tts.speak(msg.length > 120 ? '${msg.substring(0, 120)}…' : msg);
   }
 
+  bool _isLocalOpenCommand(String text) {
+    final lower = text.toLowerCase();
+    return RegExp(r'\b(open|oepn|launch|start|go to|visit|play)\b').hasMatch(lower) &&
+        !RegExp(r'\b(chrome|browser)\b').hasMatch(lower);
+  }
+
   Future<void> _handleBackgroundVoice(String nativeHint) async {
     if (_busy || _recording || _continuousMic) return;
     _busy = true;
@@ -348,8 +366,20 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         await _startAutoListen(backgroundCapture: true);
         return;
       }
+      await NativeLauncher.bringToForeground();
       if (CallVoice.shouldHandle(t)) {
         await _tryBackgroundCall(t);
+        return;
+      }
+      if (_isLocalOpenCommand(t)) {
+        final msg = await AppLauncher.openByVoice(t);
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _status = msg;
+          });
+        }
+        await _tts.speak(msg);
         return;
       }
       if (mounted) setState(() => _status = 'Background: $t');

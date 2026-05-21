@@ -220,9 +220,8 @@ class JarvisForegroundService : Service() {
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {
-            if (!listening || !micEnabled || pausedForCapture) return
-            if (skipNextCloudCapture || !speechThisCycle) return
-            JarvisEventBridge.send("capture_cloud")
+            // Commands run in onResults (native). Do not trigger Flutter cloud STT here —
+            // it fires before text is ready and fails when the app is in the background.
         }
 
         override fun onError(error: Int) {
@@ -235,7 +234,7 @@ class JarvisForegroundService : Service() {
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
-            handleResults(partialResults)
+            // Final command runs in onResults only (avoids double-trigger).
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -255,18 +254,35 @@ class JarvisForegroundService : Service() {
             startActivity(launch)
             return
         }
-        if (!looksLikeVoiceCommand(best)) return
+
         val now = System.currentTimeMillis()
-        if (now - lastCommandAt < 2500) return
+        if (now - lastCommandAt < 2000) return
+
+        val nativeMsg = BackgroundVoiceCommands.tryHandle(this, best)
+        if (nativeMsg != null) {
+            lastCommandAt = now
+            skipNextCloudCapture = true
+            JarvisEventBridge.send("bg_result:$nativeMsg")
+            return
+        }
+
+        if (!looksLikeVoiceCommand(best)) return
         lastCommandAt = now
         skipNextCloudCapture = true
         JarvisEventBridge.send("voice_command:$best")
+        val launch = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_VOICE_COMMAND, best)
+        }
+        startActivity(launch)
     }
 
     private fun looksLikeVoiceCommand(text: String): Boolean {
-        val t = text.lowercase().trim()
+        val t = BackgroundVoiceCommands.fixTypos(text).lowercase().trim()
         if (t.length < 3) return false
-        return t.contains("open") || t.contains("launch") || t.contains("start") ||
+        return t.contains("open") || t.contains("oepn") || t.contains("launch") || t.contains("start") ||
             t.contains("go to") || t.contains("visit") || t.contains("play") ||
             t.contains("call") || t.contains("dial") || t.contains("ring") ||
             t.contains("phone") || t.contains("send") || t.contains("search") ||
@@ -287,6 +303,7 @@ class JarvisForegroundService : Service() {
         const val ACTION_RESUME_MIC = "com.jarvis.assistant.FG_RESUME_MIC"
         const val EXTRA_MIC_ON = "mic_on"
         const val EXTRA_WAKE = "wake_word"
+        const val EXTRA_VOICE_COMMAND = "voice_command_text"
 
         @Volatile var running = false
 

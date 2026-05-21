@@ -157,8 +157,14 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (intent.getBooleanExtra(JarvisForegroundService.EXTRA_WAKE, false)) {
             JarvisEventBridge.send("wake")
+        }
+        intent.getStringExtra(JarvisForegroundService.EXTRA_VOICE_COMMAND)?.trim()?.let { cmd ->
+            if (cmd.isNotEmpty()) {
+                JarvisEventBridge.send("voice_command:$cmd")
+            }
         }
     }
 
