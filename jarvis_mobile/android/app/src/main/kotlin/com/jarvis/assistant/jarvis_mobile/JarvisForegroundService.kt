@@ -43,6 +43,7 @@ class JarvisForegroundService : Service() {
                 micEnabled = false
                 pausedForCapture = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
                 stopSelf()
                 JarvisEventBridge.send("stopped")
                 return START_NOT_STICKY
@@ -88,55 +89,75 @@ class JarvisForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun pendingBroadcast(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, JarvisFgActionReceiver::class.java).apply { this.action = action }
+        return PendingIntent.getBroadcast(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildNotificationBuilder(
+        title: String,
+        text: String,
+        openPackage: String? = null,
+        openLabel: String? = null
+    ): NotificationCompat.Builder {
         val openApp = PendingIntent.getActivity(
             this,
-            0,
+            PI_OPEN_JARVIS,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val toggleMic = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, JarvisForegroundService::class.java).apply { action = ACTION_TOGGLE_MIC },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stop = PendingIntent.getService(
-            this,
-            2,
-            Intent(this, JarvisForegroundService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val title = if (micEnabled) "JARVIS — Mic ON (listening)" else "JARVIS — Mic OFF"
-        val text = if (micEnabled) {
-            "Say: open WhatsApp, call Mom. Tip: Battery → Unrestricted for JARVIS"
-        } else {
-            "Tap mic in notification to turn listening on"
-        }
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp)
+
+        if (!openPackage.isNullOrBlank()) {
+            val label = openLabel?.takeIf { it.isNotBlank() } ?: "App"
+            builder.addAction(
+                android.R.drawable.ic_menu_view,
+                "Open $label",
+                AppLaunchHelper.pendingIntentForOpenApp(
+                    this,
+                    openPackage,
+                    openPackage.hashCode() xor PI_OPEN_APP
+                )
+            )
+        }
+
+        builder
             .addAction(
                 android.R.drawable.ic_btn_speak_now,
                 if (micEnabled) "Mic OFF" else "Mic ON",
-                toggleMic
+                pendingBroadcast(ACTION_TOGGLE_MIC, PI_TOGGLE_MIC)
             )
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 "Close",
-                stop
+                pendingBroadcast(ACTION_STOP, PI_STOP)
             )
-            .build()
+
+        return builder
+    }
+
+    private fun buildNotification(): Notification {
+        val title = if (micEnabled) "JARVIS — Mic ON (listening)" else "JARVIS — Mic OFF"
+        val text = if (micEnabled) {
+            "Say: open WhatsApp, call Mom. Tip: Battery → Unrestricted for JARVIS"
+        } else {
+            "Tap mic in notification to turn listening on"
+        }
+        return buildNotificationBuilder(title, text).build()
     }
 
     private fun updateNotification() {
@@ -176,59 +197,8 @@ class JarvisForegroundService : Service() {
     ) {
         val nm = getSystemService(NotificationManager::class.java)
         val title = if (micEnabled) "JARVIS — Mic ON" else "JARVIS — Mic OFF"
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(message)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this, 0,
-                    Intent(this, MainActivity::class.java).apply {
-                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    },
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-
-        if (!openPackage.isNullOrBlank()) {
-            val label = openLabel?.takeIf { it.isNotBlank() } ?: "App"
-            val openPi = AppLaunchHelper.pendingIntentForOpenApp(
-                this,
-                openPackage,
-                openPackage.hashCode() xor 0x0A11
-            )
-            builder.addAction(
-                android.R.drawable.ic_menu_view,
-                "Open $label",
-                openPi
-            )
-        }
-
-        builder
-            .addAction(
-                android.R.drawable.ic_btn_speak_now,
-                if (micEnabled) "Mic OFF" else "Mic ON",
-                PendingIntent.getService(
-                    this, 1,
-                    Intent(this, JarvisForegroundService::class.java).apply {
-                        action = ACTION_TOGGLE_MIC
-                    },
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-            .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel,
-                "Close",
-                PendingIntent.getService(
-                    this, 2,
-                    Intent(this, JarvisForegroundService::class.java).apply { action = ACTION_STOP },
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
-
-        nm.notify(NOTIF_ID, builder.build())
+        val notification = buildNotificationBuilder(title, message, openPackage, openLabel).build()
+        nm.notify(NOTIF_ID, notification)
     }
 
     private fun isWakeOnly(phrase: String): Boolean {
@@ -392,6 +362,11 @@ class JarvisForegroundService : Service() {
         const val EXTRA_MIC_ON = "mic_on"
         const val EXTRA_WAKE = "wake_word"
         const val EXTRA_VOICE_COMMAND = "voice_command_text"
+
+        private const val PI_OPEN_JARVIS = 10
+        private const val PI_TOGGLE_MIC = 11
+        private const val PI_STOP = 12
+        private const val PI_OPEN_APP = 13
 
         @Volatile var running = false
 

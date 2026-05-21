@@ -53,7 +53,16 @@
         <service
             android:name=".JarvisForegroundService"
             android:foregroundServiceType="microphone"
-            android:exported="false" />
+            android:exported="false"
+            android:stopWithTask="false" />
+        <receiver
+            android:name=".JarvisFgActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.jarvis.assistant.FG_STOP"/>
+                <action android:name="com.jarvis.assistant.FG_TOGGLE_MIC"/>
+            </intent-filter>
+        </receiver>
         <service
             android:name=".JarvisAccessibilityService"
             android:exported="true"
