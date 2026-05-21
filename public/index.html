@@ -2468,19 +2468,10 @@ async function pollRfqJobInBackground(jobId, opts) {
 }
 
 // ── PROCESS VOICE QUERY ──
-function looksLikeBrowserVoiceCommand(text) {
-  const t = String(text || '').toLowerCase();
-  if (!/\b(open|launch|start)\b/i.test(t)) return false;
-  if (!/\b(search|find)\b/i.test(t)) return false;
-  if (/\b(quotation|quatation|rfq|budget|\d+\s*(?:units?|qty|pieces|pcs))\b/i.test(t)) return false;
-  return /\b(chrome|browser|website|site|web|alibaba|flipkart|amazon|indiamart)\b/i.test(t);
-}
-
 async function isSupplierRfqIntent(text) {
   if (window.JarvisBrowserRpa && window.JarvisBrowserRpa.isWebsiteChromeSearchCommand(text)) {
     return false;
   }
-  if (looksLikeBrowserVoiceCommand(text)) return false;
   try {
     const r = await fetch('/api/rfq/detect-intent', {
       method: 'POST',
@@ -2490,102 +2481,37 @@ async function isSupplierRfqIntent(text) {
     const d = await r.json();
     return !!d.isRfq;
   } catch {
-    if (looksLikeBrowserVoiceCommand(text)) return false;
     const t = String(text || '').toLowerCase();
     const hasProduct = /\b(water\s*bottles?|bottles?|aquanity)\b/i.test(t);
     const hasQty = /\b(\d+)\s*(units?|quantit(?:y|ies)|bottles?)\b/i.test(t) || /\bquantity\s+(is\s+)?\d+/i.test(t);
     const hasBudget = /\b(budget|\$|dollar|usd|inr)\b/i.test(t) || /\d+\s*dollars?\b/i.test(t);
     if (hasProduct && (hasQty || hasBudget)) return true;
-    if (/\b(open|chrome|website|site|web)\b/i.test(t) && /\b(search|find)\b/i.test(t)) return false;
     return /\b(distribut(or|ion)|seller|supplier|rfq|sourcing)\b/i.test(text) &&
       /\b(bottle|water|aquanity|indiamart|alibaba)\b/i.test(text);
   }
 }
 
-function openBrowserRpaUrl(url) {
-  if (!url) return false;
-  let popupBlocked = false;
-  try {
-    const win = window.open(url, '_blank', 'noopener,noreferrer');
-    if (!win) popupBlocked = true;
-  } catch {
-    popupBlocked = true;
-  }
-  if (popupBlocked) {
-    const a = document.createElement('a');
-    a.href = url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-  }
-  return popupBlocked;
-}
+/** Website RPA: open [site] in new browser tab + site search (Chrome when using Chrome). */
+async function tryJarvisBrowserRpa(text, opts) {
+  if (!window.JarvisBrowserRpa) return false;
+  const rpa = await window.JarvisBrowserRpa.tryExecute(text);
+  if (!rpa || !rpa.handled) return false;
 
-function showBrowserRpaResult(rpa, opts) {
   const voiceMode = opts && opts.voiceMode;
-  const message = rpa.message || 'Opening site search in a new tab, sir.';
-  const url = rpa.url;
-
   if (voiceMode) {
-    addVoiceLine('jarvis', message);
+    addVoiceLine('jarvis', rpa.message);
     setOrbState('idle');
   }
 
   const el = addMsg('jarvis', '');
   const bub = el.querySelector('.msg-bub');
-  const safeUrl = String(url || '').replace(/"/g, '&quot;');
+  const safeUrl = String(rpa.url || '').replace(/"/g, '&quot;');
   bub.innerHTML =
-    escRfq(message).replace(/\n/g, '<br>') +
+    escRfq(rpa.message).replace(/\n/g, '<br>') +
     '<div style="margin-top:10px;font-size:11px">' +
     '<a href="' + safeUrl + '" target="_blank" rel="noopener noreferrer" style="color:var(--c)">Open in browser ↗</a></div>';
-  if (voiceMode) speakReply(message);
+  if (voiceMode) speakReply(rpa.message);
   document.getElementById('chat-msgs').scrollTop = 99999;
-}
-
-/** Website RPA: open [site] in new browser tab + site search (Chrome when using Chrome). */
-async function tryJarvisBrowserRpa(text, opts) {
-  let rpa = null;
-  if (window.JarvisBrowserRpa) {
-    rpa = await window.JarvisBrowserRpa.tryExecute(text);
-  }
-  if (!rpa || !rpa.handled) {
-    try {
-      const r = await fetch('/api/jarvis/browser-rpa', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: text })
-      });
-      if (r.ok) {
-        const plan = await r.json();
-        if (plan.handled && plan.url) {
-          const blocked = openBrowserRpaUrl(plan.url);
-          rpa = {
-            handled: true,
-            message: blocked
-              ? plan.message + ' Allow pop-ups for JARVIS to open the tab, sir.'
-              : plan.message,
-            url: plan.url
-          };
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-  if (!rpa || !rpa.handled) return false;
-  showBrowserRpaResult(rpa, opts);
-  return true;
-}
-
-function handleChatBrowserRpa(d, opts) {
-  if (!d || !d.browserRpa || !d.browserRpa.url) return false;
-  const blocked = openBrowserRpaUrl(d.browserRpa.url);
-  const message = blocked
-    ? (d.reply || '') + ' Allow pop-ups for JARVIS to open the tab, sir.'
-    : (d.reply || 'Opening search in a new tab, sir.');
-  showBrowserRpaResult({ message, url: d.browserRpa.url }, opts);
   return true;
 }
 
@@ -2735,16 +2661,9 @@ async function processVoiceQuery(text) {
     replyLang = d.language === 'ta' ? 'ta' : 'en';
     handleNeedsGoogleAuth(d);
 
-    if (handleChatBrowserRpa(d, { voiceMode: true })) {
-      el.remove();
-      return;
-    }
-
     if (d.rfqJobId) {
       el.querySelector('.msg-bub').textContent = reply;
       addVoiceLine('jarvis', reply, { rfq: true });
-      setOrbState('idle');
-      speakReply(reply, replyLang);
       await pollRfqJob(d.rfqJobId, { el, replyLang, voiceMode: true });
       return;
     }
@@ -3129,11 +3048,6 @@ async function askJarvis(text) {
     const d = await r.json();
     let reply = d.reply || 'Systems momentarily offline, sir.';
     handleNeedsGoogleAuth(d);
-
-    if (handleChatBrowserRpa(d, { voiceMode: false })) {
-      el.remove();
-      return;
-    }
 
     if (d.rfqJobId) {
       el.querySelector('.msg-bub').textContent = reply;

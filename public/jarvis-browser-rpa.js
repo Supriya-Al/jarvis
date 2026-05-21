@@ -130,7 +130,7 @@
   async function tryExecute(text) {
     const phrase = String(text || '').trim();
     let plan = null;
-    const parsed = parseBrowserCommand(phrase) || parseBrowserCommandLoose(phrase);
+    const parsed = parseBrowserCommand(phrase);
     if (parsed) plan = buildPlan(parsed);
     if (!plan) {
       try {
@@ -170,39 +170,9 @@
     return { handled: true, message, url: plan.url, site: plan.site, query: plan.query };
   }
 
-  function looksLikeBrowserSiteSearch(phrase) {
-    const t = fixTypos(String(phrase || '').trim().toLowerCase());
-    if (!t || !/\b(open|launch|start)\b/i.test(t)) return false;
-    if (!/\b(search|find)\b/i.test(t)) return false;
-    if (isRfqPhrase(t)) return false;
-    if (/\b(send|sending)\b[\s\S]{0,40}\b(quotation|quatation|quote|rfq)\b/i.test(t)) return false;
-    return /\b(chrome|browser|website|site|web)\b/i.test(t) ||
-      /\b(alibaba|flipkart|amazon|indiamart|made.in.china|youtube|google|myntra|meesho)\b/i.test(t);
-  }
-
-  function parseBrowserCommandLoose(phrase) {
-    const t = fixTypos(String(phrase || '').trim());
-    if (!looksLikeBrowserSiteSearch(t)) return null;
-    const tries = [
-      /^(?:open|launch|start)\s+(?:the\s+)?(.+?)\s+(?:website|site|web)\s+in\s+(?:google\s+)?chrome\s+and\s+search(?:\s+for)?\s+(.+)$/i,
-      /^(?:open|launch|start)\s+(?:the\s+)?(.+?)\s+in\s+(?:google\s+)?chrome\s+and\s+search(?:\s+for)?\s+(.+)$/i,
-      /\bopen\s+(?:the\s+)?(.+?)\s+(?:website|site|web)?\s*(?:in\s+(?:google\s+)?chrome\s*)?(?:and\s+)?search(?:\s+for)?\s+(.+)$/i
-    ];
-    for (const re of tries) {
-      const m = t.match(re);
-      if (!m) continue;
-      const site = cleanSite(m[1]);
-      const query = cleanSite(m[2]);
-      if (!site || isBrowserName(site) || !query) continue;
-      return { site, query, isSearch: true };
-    }
-    return null;
-  }
-
   function isWebsiteChromeSearchCommand(text) {
-    const p = parseBrowserCommand(text) || parseBrowserCommandLoose(text);
-    if (p && p.isSearch) return true;
-    return looksLikeBrowserSiteSearch(text);
+    const p = parseBrowserCommand(text);
+    return !!(p && p.isSearch);
   }
 
   global.JarvisBrowserRpa = {
