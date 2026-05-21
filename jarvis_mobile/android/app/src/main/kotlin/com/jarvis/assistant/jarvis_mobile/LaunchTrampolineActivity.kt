@@ -4,15 +4,35 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
 
 /**
  * Transparent activity so background voice can start other apps (Android BAL workaround).
- * Opens target app then finishes immediately.
  */
 class LaunchTrampolineActivity : Activity() {
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var launched = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        @Suppress("DEPRECATION")
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (launched) return
+        launched = true
 
         @Suppress("DEPRECATION")
         val forward = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -27,17 +47,22 @@ class LaunchTrampolineActivity : Activity() {
             } catch (_: Exception) {
                 /* ignore */
             }
-            finish()
-            overridePendingTransition(0, 0)
-            return
+        } else {
+            val pkg = intent.getStringExtra(EXTRA_PACKAGE)
+            if (!pkg.isNullOrBlank()) {
+                AppLaunchHelper.launchPackageDirect(this, pkg)
+            }
         }
 
-        val pkg = intent.getStringExtra(EXTRA_PACKAGE)
-        if (!pkg.isNullOrBlank()) {
-            AppLaunchHelper.launchPackageDirect(this, pkg)
-        }
-        finish()
-        overridePendingTransition(0, 0)
+        handler.postDelayed({
+            finish()
+            overridePendingTransition(0, 0)
+        }, 280)
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     companion object {

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -181,6 +183,7 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (handleBackgroundLaunchRelay()) return
         if (intent.getBooleanExtra(JarvisForegroundService.EXTRA_WAKE, false)) {
             JarvisEventBridge.send("wake")
         }
@@ -189,6 +192,28 @@ class MainActivity : FlutterActivity() {
                 JarvisEventBridge.send("voice_command:$cmd")
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handleBackgroundLaunchRelay()
+    }
+
+    /**
+     * Foreground service relays open-app here (allowed BAL), then JARVIS goes to back.
+     */
+    private fun handleBackgroundLaunchRelay(): Boolean {
+        val pkg = intent?.getStringExtra(AppLaunchHelper.EXTRA_LAUNCH_PACKAGE)?.trim().orEmpty()
+        if (pkg.isEmpty()) return false
+        intent.removeExtra(AppLaunchHelper.EXTRA_LAUNCH_PACKAGE)
+        AppLaunchHelper.launchPackageDirect(this, pkg)
+        Handler(Looper.getMainLooper()).postDelayed({
+            try {
+                moveTaskToBack(true)
+            } catch (_: Exception) {
+            }
+        }, 350)
+        return true
     }
 
     private fun startForegroundService(micOn: Boolean) {

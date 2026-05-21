@@ -1,16 +1,21 @@
 package com.jarvis.assistant.jarvis_mobile
 
 import android.app.Activity
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 
 /**
- * Launch apps from background (foreground service) via a transparent trampoline activity.
+ * Launch apps from background (foreground service) via PendingIntent / activity relay.
  * Direct startActivity from Service is blocked on many Android 10+ devices (BAL).
  */
 object AppLaunchHelper {
+
+    const val EXTRA_LAUNCH_PACKAGE = "com.jarvis.assistant.LAUNCH_PACKAGE"
 
     private val knownPackages = mapOf(
         "youtube" to listOf("com.google.android.youtube"),
@@ -57,43 +62,105 @@ object AppLaunchHelper {
 
     fun launchApp(context: Context, packageName: String): Boolean {
         if (!isInstalled(context.packageManager, packageName)) return false
-        val appContext = context.applicationContext
-        return if (context is Activity) {
-            launchPackageDirect(context, packageName) ||
-                launchViaTrampoline(appContext, packageName)
-        } else {
-            launchViaTrampoline(appContext, packageName)
+        if (context is Activity) {
+            return launchPackageDirect(context, packageName)
         }
+        val appContext = context.applicationContext
+        return launchViaPendingTrampoline(appContext, packageName) ||
+            launchViaMainActivityRelay(appContext, packageName) ||
+            launchViaTrampolineStart(appContext, packageName)
     }
 
-    fun launchViaTrampoline(context: Context, packageName: String): Boolean {
+    /** MainActivity picks this up, opens target, then moves JARVIS to back. */
+    fun launchViaMainActivityRelay(context: Context, packageName: String): Boolean {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+            putExtra(EXTRA_LAUNCH_PACKAGE, packageName)
+        }
+        return sendLaunchPendingIntent(context, intent, packageName.hashCode() xor 0x7a11)
+    }
+
+    private fun launchViaPendingTrampoline(context: Context, packageName: String): Boolean {
+        val intent = Intent(context, LaunchTrampolineActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            )
+            putExtra(LaunchTrampolineActivity.EXTRA_PACKAGE, packageName)
+        }
+        return sendLaunchPendingIntent(context, intent, packageName.hashCode())
+    }
+
+    private fun launchViaTrampolineStart(context: Context, packageName: String): Boolean {
+        val intent = Intent(context, LaunchTrampolineActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+            putExtra(LaunchTrampolineActivity.EXTRA_PACKAGE, packageName)
+        }
         return try {
-            val trampoline = Intent(context, LaunchTrampolineActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_NO_ANIMATION
-                )
-                putExtra(LaunchTrampolineActivity.EXTRA_PACKAGE, packageName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                opts.pendingIntentBackgroundActivityStartMode =
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                context.startActivity(intent, opts.toBundle())
+            } else {
+                context.startActivity(intent)
             }
-            context.startActivity(trampoline)
             true
         } catch (_: Exception) {
             false
         }
     }
 
-    /** Called from LaunchTrampolineActivity on the UI thread (foreground). */
+    private fun sendLaunchPendingIntent(context: Context, intent: Intent, requestCode: Int): Boolean {
+        return try {
+            val pi = PendingIntent.getActivity(
+                context,
+                requestCode and 0xffff,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                opts.pendingIntentBackgroundActivityStartMode =
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                pi.send(null, 0, null, null, null, null, opts.toBundle())
+            } else {
+                pi.send()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Called from LaunchTrampolineActivity / MainActivity on the UI thread (foreground). */
     fun launchPackageDirect(context: Context, packageName: String): Boolean {
         val pm = context.packageManager
         val launch = buildLaunchIntent(pm, packageName) ?: return false
         launch.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
         )
         return try {
-            context.startActivity(launch)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && context !is Activity) {
+                val opts = ActivityOptions.makeBasic()
+                opts.pendingIntentBackgroundActivityStartMode =
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                context.startActivity(launch, opts.toBundle())
+            } else {
+                context.startActivity(launch)
+            }
             true
         } catch (_: Exception) {
             false
@@ -110,29 +177,19 @@ object AppLaunchHelper {
         val intent = Intent(action, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return try {
-            if (context is Activity) {
+        if (context is Activity) {
+            return try {
                 context.startActivity(intent)
-            } else {
-                launchViaTrampolineForIntent(context.applicationContext, intent)
+                true
+            } catch (_: Exception) {
+                false
             }
-            true
-        } catch (_: Exception) {
-            false
         }
-    }
-
-    private fun launchViaTrampolineForIntent(context: Context, target: Intent): Boolean {
-        return try {
-            val trampoline = Intent(context, LaunchTrampolineActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-                putExtra(LaunchTrampolineActivity.EXTRA_FORWARD_INTENT, target)
-            }
-            context.startActivity(trampoline)
-            true
-        } catch (_: Exception) {
-            false
+        val trampoline = Intent(context.applicationContext, LaunchTrampolineActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            putExtra(LaunchTrampolineActivity.EXTRA_FORWARD_INTENT, intent)
         }
+        return sendLaunchPendingIntent(context.applicationContext, trampoline, phone.hashCode())
     }
 
     private fun buildLaunchIntent(pm: PackageManager, packageName: String): Intent? {
