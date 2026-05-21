@@ -18,6 +18,7 @@ import 'services/app_task_voice.dart';
 import 'services/browser_intent.dart';
 import 'services/call_voice.dart';
 import 'services/jarvis_automation.dart';
+import 'services/jarvis_android_stt.dart';
 import 'services/jarvis_fg_service.dart';
 import 'services/native_launcher.dart';
 import 'services/jarvis_stt.dart';
@@ -249,12 +250,20 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
       await Permission.notification.request();
     }
     final cloud = await _stt.isAvailable;
+    final androidStt = Platform.isAndroid && await JarvisAndroidStt.isAvailable;
     if (mounted) {
       setState(() {
-        _voiceReady = mic.isGranted && cloud;
-        _status = cloud
-            ? 'Tap mic (stays on until 15s silence). Bell icon = background voice.'
-            : 'GEMINI_API_KEY missing on server.';
+        _voiceReady = mic.isGranted && (cloud || androidStt);
+        if (!cloud && !androidStt) {
+          _status = 'Voice unavailable — check mic and server GEMINI_API_KEY.';
+        } else if (androidStt && cloud) {
+          _status =
+              'Tap mic — fast Android listen, cloud fallback. Bell = background voice.';
+        } else if (androidStt) {
+          _status = 'Tap mic — Android listen only (server STT off).';
+        } else {
+          _status = 'Tap mic (cloud STT). Bell icon = background voice.';
+        }
       });
     }
   }
@@ -420,6 +429,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
 
   Future<void> _endContinuousMicSession({String? reason}) async {
     _continuousMic = false;
+    await JarvisAndroidStt.cancel();
     await _stt.cancel();
     if (!mounted) return;
     setState(() {
@@ -450,26 +460,93 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     await Future<void>.delayed(const Duration(milliseconds: 200));
     if (!mounted) return;
 
+    final idleMs = _continuousMic || backgroundCapture ? 15000 : 6000;
+
+    // In-app: Android STT first, then Gemini record+transcribe if Android fails.
+    if (Platform.isAndroid && !backgroundCapture) {
+      setState(() {
+        _recording = true;
+        _busy = false;
+        _status = _continuousMic ? 'Listening… (mic stays on)' : 'Listening…';
+      });
+
+      final android = await JarvisAndroidStt.listenOnce(
+        lang: 'en-IN',
+        timeoutMs: idleMs + 4000,
+      );
+      if (!mounted) return;
+      setState(() => _recording = false);
+
+      var cmd = '';
+      if (android.ok && android.transcript != null) {
+        cmd = _stripWakePrefix(android.transcript!.trim());
+      }
+
+      if (cmd.isNotEmpty) {
+        await _onTranscriptReady(
+          cmd,
+          continuous: _continuousMic,
+          backgroundCapture: false,
+        );
+        return;
+      }
+
+      if (!await _stt.isAvailable) {
+        if (_continuousMic) {
+          await _endContinuousMicSession(reason: 'Could not hear you, sir.');
+        } else if (mounted) {
+          setState(() {
+            _busy = false;
+            _status = 'Could not hear you — speak clearly, sir.';
+          });
+          await _resumeForegroundMicAfterCapture();
+        }
+        return;
+      }
+
+      if (mounted) {
+        setState(() => _status = 'Cloud listen…');
+      }
+      await _startGeminiRecording(
+        continuous: _continuousMic,
+        backgroundCapture: false,
+        idleMs: idleMs,
+      );
+      return;
+    }
+
+    await _startGeminiRecording(
+      continuous: _continuousMic,
+      backgroundCapture: backgroundCapture,
+      idleMs: idleMs,
+    );
+  }
+
+  Future<void> _startGeminiRecording({
+    required bool continuous,
+    required bool backgroundCapture,
+    required int idleMs,
+  }) async {
+    if (!mounted) return;
     setState(() {
       _recording = true;
       _busy = false;
       _status = backgroundCapture
           ? 'Background: listening (cloud STT)…'
-          : (_continuousMic ? 'Listening… (mic stays on)' : 'Listening…');
+          : (continuous ? 'Listening… (cloud, mic stays on)' : 'Listening… (cloud)');
     });
 
-    final idleMs = _continuousMic || backgroundCapture ? 15000 : 6000;
     await _stt.startRecordingWithAutoStop(
       mode: SttListenMode.wake,
       noSpeechTimeoutMs: idleMs,
       onSpeechDetected: () {
-        if (mounted && _continuousMic) {
-          setState(() => _status = 'Listening… (mic stays on)');
+        if (mounted && continuous) {
+          setState(() => _status = 'Listening… (cloud, mic stays on)');
         }
       },
       onAutoStop: () {
         if (mounted && _recording) {
-          _finishRecording(continuous: _continuousMic, backgroundCapture: backgroundCapture);
+          _finishRecording(continuous: continuous, backgroundCapture: backgroundCapture);
         }
       },
     );
@@ -505,7 +582,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     setState(() {
       _recording = false;
       _busy = true;
-      _status = 'Processing…';
+      _status = 'Processing (cloud)…';
     });
 
     try {
@@ -530,7 +607,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         if (continuous) {
           setState(() {
             _busy = false;
-            _status = 'Say your command after the tone…';
+            _status = 'Say your command…';
           });
           await _startAutoListen();
           return;
@@ -542,6 +619,42 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         await _resumeForegroundMicAfterCapture();
         return;
       }
+
+      await _onTranscriptReady(
+        cmd,
+        continuous: continuous,
+        backgroundCapture: backgroundCapture,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = 'Voice error: $e';
+        });
+      }
+      if (continuous && _continuousMic) {
+        await _startAutoListen();
+        return;
+      }
+    }
+
+    if (!continuous && !backgroundCapture) {
+      await _resumeForegroundMicAfterCapture();
+    }
+  }
+
+  Future<void> _onTranscriptReady(
+    String cmd, {
+    required bool continuous,
+    required bool backgroundCapture,
+  }) async {
+    if (!mounted) return;
+    setState(() {
+      _busy = true;
+      _status = 'Processing…';
+    });
+
+    try {
       if (backgroundCapture) {
         if (_fgRunning && _fgMicOn) {
           setState(() {

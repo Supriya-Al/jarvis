@@ -17,6 +17,7 @@ class MainActivity : FlutterActivity() {
     private val launcherChannel = "com.jarvis.assistant/app_launcher"
     private val foregroundChannel = "com.jarvis.assistant/foreground"
     private val foregroundEvents = "com.jarvis.assistant/foreground_events"
+    private val speechChannel = "com.jarvis.assistant/speech"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -59,6 +60,23 @@ class MainActivity : FlutterActivity() {
                     "resumeMic" -> {
                         sendFgAction(JarvisForegroundService.ACTION_RESUME_MIC)
                         result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, speechChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isAvailable" -> result.success(InAppSpeechRecognizer.isAvailable(this))
+                    "cancel" -> {
+                        InAppSpeechRecognizer.cancel()
+                        result.success(true)
+                    }
+                    "listenOnce" -> {
+                        val lang = call.argument<String>("lang") ?: "en-IN"
+                        val timeoutMs = (call.argument<Number>("timeoutMs") ?: 12000).toLong()
+                        InAppSpeechRecognizer.listenOnce(this, lang, timeoutMs, result)
                     }
                     else -> result.notImplemented()
                 }
@@ -155,6 +173,11 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onDestroy() {
+        InAppSpeechRecognizer.cancel()
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -198,10 +221,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun openPackage(packageName: String): Boolean {
-        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        startActivity(intent)
-        return true
+        return AppLaunchHelper.launchApp(this, packageName)
     }
 
     private fun openUrlInApp(packageName: String?, url: String): Boolean {
