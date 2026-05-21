@@ -3,6 +3,12 @@ package com.jarvis.assistant.jarvis_mobile
 import android.content.Context
 import android.content.pm.PackageManager
 
+data class BackgroundCommandResult(
+    val message: String,
+    val openPackage: String? = null,
+    val openLabel: String? = null
+)
+
 /**
  * Run open-app / call commands from the foreground service without Flutter (works in background).
  */
@@ -25,8 +31,8 @@ object BackgroundVoiceCommands {
         return g.ifEmpty { null }
     }
 
-    /** @return status message if handled, null if not a native open/call command */
-    fun tryHandle(context: Context, rawPhrase: String): String? {
+    /** @return result if handled, null if not a native open/call command */
+    fun tryHandle(context: Context, rawPhrase: String): BackgroundCommandResult? {
         val phrase = fixTypos(rawPhrase)
         val lower = phrase.lowercase()
 
@@ -60,25 +66,37 @@ object BackgroundVoiceCommands {
         return null
     }
 
-    private fun tryCallByName(context: Context, name: String): String? {
+    private fun tryCallByName(context: Context, name: String): BackgroundCommandResult? {
         val phone = ContactPhoneFinder.findPhone(context.contentResolver, name)
-            ?: return "Contact \"$name\" not found, sir."
+            ?: return BackgroundCommandResult("Contact \"$name\" not found, sir.")
         return if (AppLaunchHelper.launchDialOrCall(context, phone)) {
-            "Calling $name now, sir."
+            BackgroundCommandResult("Calling $name now, sir.")
         } else {
-            "Could not place call, sir."
+            BackgroundCommandResult("Could not place call, sir.")
         }
     }
 
-    fun tryOpenApp(context: Context, target: String): String? {
+    fun tryOpenApp(context: Context, target: String): BackgroundCommandResult {
         val pm = context.packageManager
         val pkg = AppLaunchHelper.resolvePackage(pm, target)
-            ?: return "No installed app found for \"$target\", sir."
+            ?: return BackgroundCommandResult("No installed app found for \"$target\", sir.")
 
-        return if (AppLaunchHelper.launchApp(context, pkg)) {
-            "Opening $target, sir."
-        } else {
-            "Could not open $target. Open JARVIS once and try again, sir."
+        val launch = AppLaunchHelper.launchAppFromBackground(context, pkg)
+        val label = target.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+
+        val message = when {
+            !launch.dispatched ->
+                "Phone blocked background open. Tap \"Open $label\" below, sir."
+            launch.method == AppLaunchHelper.BackgroundLaunchMethod.MAIN_RELAY ->
+                "Opening $label, sir. Tap \"Open $label\" if it doesn't appear."
+            else ->
+                "Opening $label, sir. Tap \"Open $label\" if needed."
         }
+
+        return BackgroundCommandResult(
+            message = message,
+            openPackage = pkg,
+            openLabel = label
+        )
     }
 }

@@ -114,7 +114,7 @@ class JarvisForegroundService : Service() {
 
         val title = if (micEnabled) "JARVIS — Mic ON (listening)" else "JARVIS — Mic OFF"
         val text = if (micEnabled) {
-            "Say a command (e.g. open YouTube) or \"Hey Jarvis\" first"
+            "Say: open WhatsApp, call Mom. Tip: Battery → Unrestricted for JARVIS"
         } else {
             "Tap mic in notification to turn listening on"
         }
@@ -166,9 +166,17 @@ class JarvisForegroundService : Service() {
     }
 
     private fun showStatusInNotification(message: String) {
+        showStatusInNotification(message, null, null)
+    }
+
+    private fun showStatusInNotification(
+        message: String,
+        openPackage: String?,
+        openLabel: String?
+    ) {
         val nm = getSystemService(NotificationManager::class.java)
         val title = if (micEnabled) "JARVIS — Mic ON" else "JARVIS — Mic OFF"
-        val updated = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(message)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -183,6 +191,22 @@ class JarvisForegroundService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )
+
+        if (!openPackage.isNullOrBlank()) {
+            val label = openLabel?.takeIf { it.isNotBlank() } ?: "App"
+            val openPi = AppLaunchHelper.pendingIntentForOpenApp(
+                this,
+                openPackage,
+                openPackage.hashCode() xor 0x0A11
+            )
+            builder.addAction(
+                android.R.drawable.ic_menu_view,
+                "Open $label",
+                openPi
+            )
+        }
+
+        builder
             .addAction(
                 android.R.drawable.ic_btn_speak_now,
                 if (micEnabled) "Mic OFF" else "Mic ON",
@@ -203,8 +227,8 @@ class JarvisForegroundService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )
-            .build()
-        nm.notify(NOTIF_ID, updated)
+
+        nm.notify(NOTIF_ID, builder.build())
     }
 
     private fun isWakeOnly(phrase: String): Boolean {
@@ -306,12 +330,16 @@ class JarvisForegroundService : Service() {
         if (now - lastCommandAt < 2000) return
 
         // Native only — never start Flutter cloud STT/TTS from background (mic conflict).
-        val nativeMsg = BackgroundVoiceCommands.tryHandle(this, best)
-        if (nativeMsg != null) {
+        val nativeResult = BackgroundVoiceCommands.tryHandle(this, best)
+        if (nativeResult != null) {
             lastCommandAt = now
             skipNextCloudCapture = true
-            showStatusInNotification(nativeMsg)
-            JarvisEventBridge.send("bg_result:$nativeMsg")
+            showStatusInNotification(
+                nativeResult.message,
+                nativeResult.openPackage,
+                nativeResult.openLabel
+            )
+            JarvisEventBridge.send("bg_result:${nativeResult.message}")
             scheduleResumeListen(1400)
             return
         }

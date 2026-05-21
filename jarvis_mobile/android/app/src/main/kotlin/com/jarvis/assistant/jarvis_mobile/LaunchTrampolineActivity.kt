@@ -57,7 +57,7 @@ class LaunchTrampolineActivity : Activity() {
         handler.postDelayed({
             finish()
             overridePendingTransition(0, 0)
-        }, 280)
+        }, 650)
     }
 
     override fun onDestroy() {

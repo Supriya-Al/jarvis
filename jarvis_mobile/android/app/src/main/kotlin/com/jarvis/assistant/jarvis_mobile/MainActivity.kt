@@ -212,7 +212,7 @@ class MainActivity : FlutterActivity() {
                 moveTaskToBack(true)
             } catch (_: Exception) {
             }
-        }, 350)
+        }, 600)
         return true
     }
 
