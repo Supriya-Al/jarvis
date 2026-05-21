@@ -445,7 +445,12 @@ class JarvisForegroundService : Service() {
             return false
         }
 
-        val result = BackgroundVoiceCommands.tryHandle(this, phrase) ?: return false
+        val result = try {
+            BackgroundVoiceCommands.tryHandle(this, phrase)
+        } catch (e: Exception) {
+            android.util.Log.e("JarvisFG", "command failed: ${e.message}", e)
+            BackgroundCommandResult("Something went wrong, sir. Try again.")
+        } ?: return false
 
         commandDeliveredThisCycle = true
         skipNextCloudCapture = true

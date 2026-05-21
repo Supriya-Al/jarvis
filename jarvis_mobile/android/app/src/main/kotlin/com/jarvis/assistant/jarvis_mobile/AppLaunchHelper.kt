@@ -389,28 +389,55 @@ object AppLaunchHelper {
     }
 
     fun launchDialOrCall(context: Context, phone: String): Boolean {
-        val uri = Uri.parse("tel:${phone.replace(Regex("[^+0-9]"), "")}")
+        val normalized = phone.replace(Regex("[^+0-9]"), "")
+        if (normalized.length < 8) {
+            Log.w(TAG, "launchDialOrCall: number too short")
+            return false
+        }
+        val uri = Uri.parse("tel:$normalized")
         val canCall = androidx.core.content.ContextCompat.checkSelfPermission(
             context,
             android.Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
         val action = if (canCall) Intent.ACTION_CALL else Intent.ACTION_DIAL
-        val intent = Intent(action, uri).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val dialIntent = Intent(action, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         if (context is Activity) {
             return try {
-                context.startActivity(intent)
+                context.startActivity(dialIntent)
                 true
-            } catch (_: Exception) {
-                false
+            } catch (e: Exception) {
+                Log.w(TAG, "launchDialOrCall activity failed: ${e.message}")
+                launchDialViaPendingIntent(context.applicationContext, dialIntent)
             }
         }
-        val trampoline = Intent(context.applicationContext, LaunchTrampolineActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-            putExtra(LaunchTrampolineActivity.EXTRA_FORWARD_INTENT, intent)
+        return launchDialViaPendingIntent(context.applicationContext, dialIntent)
+    }
+
+    /** Direct dial PendingIntent — avoids nested Intent extras that crash on some phones. */
+    private fun launchDialViaPendingIntent(context: Context, dialIntent: Intent): Boolean {
+        return try {
+            val requestCode = (dialIntent.dataString?.hashCode() ?: 0) and 0xffff
+            val pi = PendingIntent.getActivity(
+                context,
+                requestCode,
+                dialIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val opts = ActivityOptions.makeBasic()
+                opts.pendingIntentBackgroundActivityStartMode =
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                pi.send(null, 0, null, null, null, null, opts.toBundle())
+            } else {
+                pi.send()
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "launchDialViaPendingIntent failed: ${e.message}")
+            false
         }
-        return sendLaunchPendingIntent(context.applicationContext, trampoline, phone.hashCode())
     }
 
     private fun buildLaunchIntent(pm: PackageManager, packageName: String): Intent? {

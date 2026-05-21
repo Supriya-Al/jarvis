@@ -3,6 +3,7 @@ package com.jarvis.assistant.jarvis_mobile
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 
 data class BackgroundCommandResult(
@@ -16,6 +17,8 @@ data class BackgroundCommandResult(
  * Run open-app / call commands from the foreground service without Flutter (works in background).
  */
 object BackgroundVoiceCommands {
+
+    private const val TAG = "BgVoiceCmd"
 
     fun fixTypos(raw: String): String {
         return raw.trim()
@@ -67,11 +70,15 @@ object BackgroundVoiceCommands {
         return tryOpenApp(context, target)
     }
 
-    private fun isVagueCallTarget(phrase: String): Boolean {
-        val target = parseCallTarget(phrase)?.lowercase()?.trim() ?: return false
-        return target in setOf(
+    private fun isVagueName(name: String): Boolean {
+        return name.lowercase().trim() in setOf(
             "this", "this person", "that person", "person", "him", "her", "them", "someone"
         )
+    }
+
+    private fun isVagueCallTarget(phrase: String): Boolean {
+        val target = parseCallTarget(phrase) ?: return false
+        return isVagueName(target)
     }
 
     private fun parseCallTarget(phrase: String): String? {
@@ -85,7 +92,7 @@ object BackgroundVoiceCommands {
             val m = re.find(t) ?: continue
             var name = m.groupValues[1].trim()
             name = name.split(Regex("[.,!?;]")).first().trim()
-            if (name.isNotEmpty() && !isVagueCallTarget("call $name")) {
+            if (name.isNotEmpty() && !isVagueName(name)) {
                 return name
             }
         }
@@ -93,19 +100,24 @@ object BackgroundVoiceCommands {
     }
 
     private fun tryCallByName(context: Context, name: String): BackgroundCommandResult? {
-        val hasContacts = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CONTACTS
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasContacts) {
-            return BackgroundCommandResult("Allow Contacts permission for JARVIS to call by name, sir.")
-        }
-        val phone = ContactPhoneFinder.findPhone(context.contentResolver, name)
-            ?: return BackgroundCommandResult("Contact \"$name\" not found, sir.")
-        return if (AppLaunchHelper.launchDialOrCall(context, phone)) {
-            BackgroundCommandResult("Calling $name now, sir.")
-        } else {
-            BackgroundCommandResult("Could not place call, sir.")
+        return try {
+            val hasContacts = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasContacts) {
+                return BackgroundCommandResult("Allow Contacts permission for JARVIS to call by name, sir.")
+            }
+            val phone = ContactPhoneFinder.findPhone(context.contentResolver, name)
+                ?: return BackgroundCommandResult("Contact \"$name\" not found, sir.")
+            if (AppLaunchHelper.launchDialOrCall(context, phone)) {
+                BackgroundCommandResult("Calling $name now, sir.")
+            } else {
+                BackgroundCommandResult("Could not place call, sir.")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "tryCallByName failed: ${e.message}", e)
+            BackgroundCommandResult("Could not place call from background, sir. Say the contact name, e.g. call Mom.")
         }
     }
 
