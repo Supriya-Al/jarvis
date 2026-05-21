@@ -2467,6 +2467,82 @@ async function pollRfqJobInBackground(jobId, opts) {
 }
 
 // ── PROCESS VOICE QUERY ──
+function isWebsiteLikeVoice(text) {
+  const t = String(text || '').toLowerCase();
+  return (
+    /\b(alibab\w*|indiamart|workflow|login|signup|sign\s*up)\b/.test(t) &&
+    /\b(search|password|email|first\s*name|last\s*name|water)\b/i.test(t)
+  );
+}
+
+async function isWebsiteRpaVoiceIntent(text) {
+  const t = String(text || '').toLowerCase();
+  if (!/\b(alibab\w*|indiamart|amazon|flipkart|ebay|website|workflow|login|signup|sign\s*up|search|open\s+\w+\s+to)\b/.test(t)) {
+    return false;
+  }
+  if (isWebsiteLikeVoice(text)) return true;
+  try {
+    const r = await fetch('/api/jarvis/parse-voice-credentials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+    const d = await r.json();
+    return !!d.hasCredentials;
+  } catch {
+    return /\b(email|password|first\s*name|last\s*name)\b/i.test(t) && /@/.test(t);
+  }
+}
+
+function fetchJsonTimeout(url, opts, ms = 45000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(t));
+}
+
+async function handleWebsiteRpaVoice(text, el) {
+  el.querySelector('.msg-bub').textContent =
+    'Starting website RPA — saving credentials and opening Chrome, sir…';
+  try {
+    const chatRes = await fetchJsonTimeout('/api/jarvis/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, context: '' })
+    });
+    if (!chatRes.ok) throw new Error('backend ' + chatRes.status);
+    const d = await chatRes.json();
+    const reply = d.reply || 'Website RPA could not start, sir.';
+    el.querySelector('.msg-bub').textContent = reply;
+    addVoiceLine('jarvis', reply, { websiteRpa: true });
+    const tts = d.rpaStarted
+      ? (d.authMode === 'signup' || d.authMode === 'register'
+        ? 'Opening Chrome for signup sir. Finish creating your account in the browser then press Enter in the JARVIS RPA terminal. Login runs after that.'
+        : 'Opening Chrome for login sir. Complete login in the browser then press Enter in the JARVIS RPA terminal.')
+      : (d.credentialsSaved
+        ? 'Credentials saved sir. Check the terminal window.'
+        : reply.slice(0, 200));
+    if (d.rpaStarted) {
+      toast(
+        d.authMode === 'signup' || d.authMode === 'register'
+          ? 'Chrome opening for SIGNUP first. Finish signup, then press Enter in JARVIS RPA terminal.'
+          : 'Chrome opening for LOGIN. Finish login/CAPTCHA, then press Enter in JARVIS RPA terminal.',
+        'success'
+      );
+    } else if (d.rpaSpawn?.reason === 'cooldown') {
+      toast('RPA already running — check the JARVIS RPA terminal window.', 'info');
+    }
+    speakReply(tts, d.language === 'ta' ? 'ta' : 'en');
+    document.getElementById('chat-msgs').scrollTop = 99999;
+  } catch (e) {
+    const reply = 'Website RPA failed: ' + (e.message || e);
+    el.querySelector('.msg-bub').textContent = reply;
+    addVoiceLine('jarvis', reply);
+    toast(reply, 'error');
+  } finally {
+    document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
+  }
+}
+
 async function isSupplierRfqIntent(text) {
   try {
     const r = await fetch('/api/rfq/detect-intent', {
@@ -2589,6 +2665,15 @@ async function processVoiceQuery(text) {
   text = normalizeVoiceTranscript(String(text || '').trim());
   if (!text) return;
 
+  try {
+    if (await isWebsiteRpaVoiceIntent(text)) {
+      setOrbState('thinking');
+      addMsg('user', text);
+      const el = addMsg('jarvis', '', true);
+      await handleWebsiteRpaVoice(text, el);
+      return;
+    }
+
   const emailPanel = document.getElementById('vo-email-send');
   if (emailPanel && emailPanel.classList.contains('show')) {
     await applyVoiceToEmailPanel(text);
@@ -2615,7 +2700,9 @@ async function processVoiceQuery(text) {
   }
 
   let context = buildContext(text);
-  context = await fetchFreshContext(text, context);
+  if (!isWebsiteLikeVoice(text)) {
+    context = await fetchFreshContext(text, context);
+  }
 
   let reply = '';
   let replyLang = 'en';
@@ -2630,6 +2717,19 @@ async function processVoiceQuery(text) {
     reply = d.reply || 'Systems momentarily offline, sir.';
     replyLang = d.language === 'ta' ? 'ta' : 'en';
     handleNeedsGoogleAuth(d);
+
+    if (d.websiteRpa) {
+      el.querySelector('.msg-bub').textContent = reply;
+      addVoiceLine('jarvis', reply, { websiteRpa: true });
+      speakReply(
+        d.rpaStarted
+          ? 'Opening Chrome now sir. Complete captcha then press Enter in the terminal.'
+          : reply.slice(0, 220),
+        replyLang
+      );
+      document.getElementById('chat-msgs').scrollTop = 99999;
+      return;
+    }
 
     if (d.rfqJobId) {
       el.querySelector('.msg-bub').textContent = reply;
@@ -2685,6 +2785,12 @@ async function processVoiceQuery(text) {
 
   speakReply(reply, replyLang);
   document.getElementById('chat-msgs').scrollTop = 99999;
+  } catch (err) {
+    console.error('processVoiceQuery', err);
+    toast('Voice error: ' + (err.message || err), 'error');
+    setOrbState('idle');
+    document.getElementById('vo-status').textContent = 'CLICK ORB TO SPEAK';
+  }
 }
 
 // ── TTS — ElevenLabs/Edge TTS with browser fallback ──
@@ -2791,6 +2897,7 @@ function buildContext(text) {
 }
 
 async function fetchFreshContext(text, ctx) {
+  if (isWebsiteLikeVoice(text)) return ctx;
   if (/email|inbox|mail|message|unread|urgent|மின்னஞ்சல்|இன்பாக்ஸ்|அஞ்சல்/i.test(text)) {
     try {
       const r = await fetch('/api/gmail/inbox');

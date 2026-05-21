@@ -3,6 +3,7 @@ import 'app_account_helpers.dart';
 import 'jarvis_credentials.dart';
 import 'native_launcher.dart';
 import 'tasker_bridge.dart';
+import 'voice_credentials_parser.dart';
 
 /// Auto login or register: opens app, fills email/password via Accessibility (Tasker fallback).
 class AppAccountAutoVoice {
@@ -52,8 +53,9 @@ class AppAccountAutoVoice {
       return 'Say: open Alibaba app and login, or open Alibaba and register, sir.';
     }
 
-    if (!JarvisLoginConfig.isConfigured) {
-      return 'Set email in login_config.dart (kLoginEmail), sir.';
+    final voiceCreds = VoiceCredentialsParser.parse(phrase);
+    if (!voiceCreds.isComplete && !JarvisLoginConfig.isConfigured) {
+      return 'Say email and password in your command, or set kLoginEmail in login_config.dart, sir.';
     }
 
     if (!await NativeLauncher.isAccessibilityEnabled()) {
@@ -66,8 +68,11 @@ class AppAccountAutoVoice {
       return 'Could not open $appPart, sir.';
     }
 
-    final email = JarvisLoginConfig.email;
-    final password = await JarvisCredentials.passwordForApp(openResult.appKey);
+    final email = voiceCreds.email ?? JarvisLoginConfig.email;
+    final password = voiceCreds.password ??
+        (JarvisLoginConfig.hasConfiguredPassword
+            ? JarvisLoginConfig.configuredPassword
+            : await JarvisCredentials.passwordForApp(openResult.appKey));
 
     await NativeLauncher.armAccountAutomation(
       email: email,

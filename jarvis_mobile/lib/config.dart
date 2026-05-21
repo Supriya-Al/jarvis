@@ -7,6 +7,14 @@ class JarvisConfig {
   );
 
   static String get chatUrl => '$baseUrl/api/jarvis/chat';
+  static String get websiteWorkflowUrl => '$baseUrl/api/jarvis/website-workflow';
+  static String get voiceSessionUrl => '$baseUrl/api/jarvis/voice-session';
+  static String get parseVoiceCredentialsUrl => '$baseUrl/api/jarvis/parse-voice-credentials';
+  static String get uipathPlanUrl => '$baseUrl/api/jarvis/uipath/plan';
+  static String get uipathStartUrl => '$baseUrl/api/jarvis/uipath/start';
+  static String uipathStatusUrl(String jobId) => '$baseUrl/api/jarvis/uipath/status/$jobId';
+  static String get enrichProfileUrl => '$baseUrl/api/rfq/enrich-profile';
+  static String get sendQuotationUrl => '$baseUrl/api/rfq/send-quotation';
   static String jobUrl(String id) => '$baseUrl/api/rfq/job/$id';
   static String get sttUrl => '$baseUrl/api/stt/transcribe';
   static String get ttsUrl => '$baseUrl/api/tts/speak';

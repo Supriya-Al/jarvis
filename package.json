@@ -4,7 +4,8 @@
   "description": "J.A.R.V.I.S. Personal AI Assistant",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "windows-rpa": "node scripts/windows-rpa-runner.js --headed --pause"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.95.2",

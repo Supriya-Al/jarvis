@@ -723,6 +723,11 @@ function isRfqIntent(text) {
   if (!t || t.length < 8) return false;
   if (isPersonalEmailOrCalendarOnly(text)) return false;
 
+  try {
+    const { parseVoiceCredentials, hasVoiceCredentials } = require('../lib/voice-credentials');
+    if (hasVoiceCredentials(parseVoiceCredentials(text))) return false;
+  } catch (_) {}
+
   const hasProduct =
     /\b(water\s*bottles?|bottles?|pet\s*bottle|packaging|aquanity)\b/i.test(t) ||
     /\b(product|item|goods)\b/i.test(t);
@@ -1073,6 +1078,7 @@ module.exports = {
   smtpReady,
   getSmtpConfig,
   parseJsonFromAi,
+  parseUserIntent,
   parseProfileUrlsFromInput,
   formatRfqSummary,
   runRfqPipeline,

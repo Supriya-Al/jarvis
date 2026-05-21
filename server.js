@@ -739,6 +739,229 @@ app.post('/api/jarvis/automation-plan', async (req, res) => {
   }
 });
 
+const {
+  isWebsiteWorkflowIntent,
+  buildWebsiteWorkflowPlan,
+  detectAuthModeFromCommand,
+  isNewUserAuthMode,
+  resolveAuthMode,
+  authModeDescription
+} = require('./lib/website-rpa-workflow');
+
+const {
+  parseVoiceCredentials,
+  stripCredentialsFromCommand,
+  hasVoiceCredentials
+} = require('./lib/voice-credentials');
+const { saveVoiceSession, loadVoiceSession } = require('./lib/voice-session');
+const { spawnWindowsRpa } = require('./lib/spawn-windows-rpa');
+
+app.post('/api/jarvis/parse-voice-credentials', (req, res) => {
+  try {
+    const text = String(req.body?.text || req.body?.command || '').trim();
+    if (!text) return res.status(400).json({ error: 'Missing text' });
+    const credentials = parseVoiceCredentials(text);
+    const command = stripCredentialsFromCommand(text);
+    const authMode = detectAuthModeFromCommand(text);
+    res.json({
+      ok: true,
+      credentials,
+      command,
+      authMode,
+      authModeDescription: authModeDescription(authMode),
+      hasCredentials: hasVoiceCredentials(credentials)
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/** Phone saves credentials for Windows RPA on same machine (via synced repo / shared folder). */
+app.post('/api/jarvis/voice-session', (req, res) => {
+  try {
+    const text = String(req.body?.command || req.body?.text || '').trim();
+    const credentials = {
+      ...parseVoiceCredentials(text),
+      ...(req.body?.credentials || {})
+    };
+    const command = stripCredentialsFromCommand(text) || String(req.body?.command || '').trim();
+    if (!hasVoiceCredentials(credentials)) {
+      return res.status(400).json({
+        error: 'Missing email or password in voice',
+        hint: 'Say: email supriya@gmail.com first name supriya last name AL password YourPass Alibaba workflow...'
+      });
+    }
+    const authMode = detectAuthModeFromCommand(text || command);
+    const session = saveVoiceSession({ command, credentials, authMode });
+    res.json({
+      ok: true,
+      savedAt: session.savedAt,
+      command,
+      email: credentials.email,
+      authMode: session.authMode,
+      authModeDescription: authModeDescription(authMode)
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/** Windows RPA pulls credentials saved by phone voice (same JARVIS_PUBLIC_URL). */
+app.get('/api/jarvis/voice-session', (req, res) => {
+  const session = loadVoiceSession();
+  if (!session?.credentials?.email) {
+    return res.status(404).json({ error: 'No voice session — speak credentials on phone first' });
+  }
+  res.json({
+    ok: true,
+    command: session.command,
+    credentials: session.credentials,
+    authMode: session.authMode || detectAuthModeFromCommand(session.command),
+    savedAt: session.savedAt
+  });
+});
+
+app.post('/api/jarvis/website-workflow', (req, res) => {
+  try {
+    const raw = String(req.body?.command || '').trim();
+    if (!raw) return res.status(400).json({ error: 'Missing command' });
+    const bodyCreds = req.body?.credentials || {};
+    const parsed = parseVoiceCredentials(raw);
+    const credentials = { ...parsed, ...bodyCreds };
+    const command = stripCredentialsFromCommand(raw) || raw;
+    if (!isWebsiteWorkflowIntent(command) && !hasVoiceCredentials(credentials)) {
+      return res.status(400).json({
+        error: 'Not a website RPA workflow command',
+        hint: 'Say: Alibaba workflow — login, search water bottles, chat seller, collect email, send quotation'
+      });
+    }
+    const authMode = detectAuthModeFromCommand(raw);
+    if (hasVoiceCredentials(credentials)) {
+      saveVoiceSession({ command, credentials, authMode });
+    }
+    const plan = buildWebsiteWorkflowPlan(command);
+    res.json({
+      ok: true,
+      ...plan,
+      credentials: hasVoiceCredentials(credentials)
+        ? {
+            email: credentials.email,
+            firstName: credentials.firstName,
+            lastName: credentials.lastName,
+            password: credentials.password ? '***' : ''
+          }
+        : null
+    });
+  } catch (e) {
+    console.error('[website-workflow]', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+const {
+  buildUiPathWorkflowPlan,
+  isWebsiteWorkflowIntent: isUiPathWorkflowIntent
+} = require('./lib/uipath-workflow');
+const { createUiPathJob, getUiPathJob, updateUiPathJob } = require('./lib/uipath-jobs');
+
+/** UiPath Studio / Orchestrator: full desktop RPA plan (Chrome, login, chat, email, quotation). */
+app.post('/api/jarvis/uipath/plan', (req, res) => {
+  try {
+    const command = String(req.body?.command || '').trim();
+    if (!command) return res.status(400).json({ error: 'Missing command' });
+    const parsed = parseVoiceCredentials(command);
+    const credentials = { ...parsed, ...(req.body?.credentials || {}) };
+    const plan = buildUiPathWorkflowPlan(stripCredentialsFromCommand(command) || command, {
+      email: credentials.email || req.body?.email,
+      password: credentials.password || req.body?.password,
+      firstName: credentials.firstName || req.body?.firstName,
+      lastName: credentials.lastName || req.body?.lastName,
+      voiceOnly: hasVoiceCredentials(credentials),
+      jarvisBaseUrl: req.body?.jarvisBaseUrl || process.env.JARVIS_PUBLIC_URL
+    });
+    res.json({ ok: true, ...plan });
+  } catch (e) {
+    console.error('[uipath/plan]', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+/** Queue job + optional webhook to UiPath Orchestrator (set UIPATH_ORCHESTRATOR_URL in .env). */
+app.post('/api/jarvis/uipath/start', async (req, res) => {
+  try {
+    const command = String(req.body?.command || '').trim();
+    if (!command) return res.status(400).json({ error: 'Missing command' });
+    if (!isUiPathWorkflowIntent(command)) {
+      return res.status(400).json({ error: 'Not a website RPA workflow command' });
+    }
+    const parsed = parseVoiceCredentials(command);
+    const credentials = { ...parsed, ...(req.body?.credentials || {}) };
+    const cleanCommand = stripCredentialsFromCommand(command) || command;
+    if (hasVoiceCredentials(credentials)) {
+      saveVoiceSession({ command: cleanCommand, credentials });
+    }
+    const plan = buildUiPathWorkflowPlan(cleanCommand, {
+      email: credentials.email,
+      password: credentials.password,
+      firstName: credentials.firstName,
+      lastName: credentials.lastName,
+      voiceOnly: hasVoiceCredentials(credentials),
+      jarvisBaseUrl: process.env.JARVIS_PUBLIC_URL || `${req.protocol}://${req.get('host')}`
+    });
+    const job = createUiPathJob(cleanCommand, plan, { credentials });
+
+    const orchUrl = (process.env.UIPATH_ORCHESTRATOR_URL || '').trim();
+    if (orchUrl) {
+      try {
+        const axios = require('axios');
+        await axios.post(
+          orchUrl,
+          { jobId: job.id, command, plan: { site: plan.site, homeUrl: plan.homeUrl, searchUrl: plan.searchUrl, query: plan.query } },
+          { timeout: 15000 }
+        );
+        updateUiPathJob(job.id, { status: 'dispatched', stage: 'orchestrator' });
+      } catch (e) {
+        console.warn('[uipath/start] orchestrator webhook failed:', e.message);
+      }
+    }
+
+    res.json({
+      ok: true,
+      jobId: job.id,
+      status: job.status,
+      message:
+        'UiPath job queued. Run your UiPath robot on Windows with this plan, or configure UIPATH_ORCHESTRATOR_URL.',
+      planSummary: plan.summary,
+      uipathSteps: plan.uipathSteps,
+      docs: '/docs/UIPATH_WORKFLOW.md'
+    });
+  } catch (e) {
+    console.error('[uipath/start]', e.message);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/jarvis/uipath/status/:id', (req, res) => {
+  const job = getUiPathJob(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Job not found' });
+  res.json(job);
+});
+
+/** UiPath robot reports progress (stage, sellerEmail, profileUrl). */
+app.post('/api/jarvis/uipath/status/:id', (req, res) => {
+  const job = getUiPathJob(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Job not found' });
+  const { status, stage, sellerEmail, profileUrl, error } = req.body || {};
+  updateUiPathJob(job.id, {
+    ...(status && { status }),
+    ...(stage && { stage }),
+    ...(sellerEmail && { sellerEmail }),
+    ...(profileUrl && { profileUrl }),
+    ...(error && { error })
+  });
+  res.json({ ok: true, job: getUiPathJob(job.id) });
+});
+
 // ─────────────────────────────────────────────
 // MICROSOFT EDGE TTS — FREE, NO API KEY
 // ─────────────────────────────────────────────
@@ -1446,8 +1669,84 @@ app.post('/api/jarvis/chat', async (req, res) => {
     currentLanguage = replyLang;
     console.log('[jarvis/chat]', new Date().toISOString(), '| chars:', (message || '').length, '| replyLang:', replyLang, '| preview:', preview);
 
+    // ── Website RPA (voice credentials → register/login in Chrome, not RFQ, not native app) ──
+    const voiceCreds = parseVoiceCredentials(message);
+    const websiteCommand = stripCredentialsFromCommand(message) || message;
+    const websiteActionHint =
+      /\b(alibab\w*|indiamart|made[\s-]?in[\s-]?china|amazon|flipkart|ebay|\.com)\b/i.test(message) ||
+      /\b(workflow|website|login|signup|sign\s*up|open\s+\w+\s+to)\b/i.test(message) ||
+      /\b(search|chat|communicat|quotation|supplier|seller)\b/i.test(message);
+    if (
+      isWebsiteWorkflowIntent(message) ||
+      (hasVoiceCredentials(voiceCreds) && websiteActionHint)
+    ) {
+      const credsOk = hasVoiceCredentials(voiceCreds);
+      const authMode = resolveAuthMode(message, detectAuthModeFromCommand(message));
+      if (credsOk) {
+        saveVoiceSession({ command: websiteCommand, credentials: voiceCreds, authMode });
+      }
+      const plan = buildWebsiteWorkflowPlan(websiteCommand || message);
+      let rpaSpawn = { ok: false, reason: 'no_credentials' };
+      if (credsOk) {
+        rpaSpawn = spawnWindowsRpa(message);
+      }
+      console.log(
+        '[jarvis/chat] Website RPA — creds:',
+        credsOk,
+        '| auth:',
+        authMode,
+        '| spawn:',
+        rpaSpawn.ok,
+        '|',
+        plan.summary
+      );
+
+      const modeLine =
+        isNewUserAuthMode(authMode)
+          ? 'NEW USER mode: Opens Alibaba homepage (Sign in / Join for free), then signup, login, and your search. You only help if OTP, slide captcha, or email verify appears.\n\n'
+          : authMode === 'login'
+            ? 'EXISTING USER mode: I will log in only (no registration), then search on Alibaba (Chrome RPA).\n\n'
+            : '';
+
+      let reply;
+      if (!credsOk) {
+        reply =
+          'I need your real email and password in one message, sir.\n\n' +
+          'New user: email … password … Alibaba workflow signup and login search water bottles.\n\n' +
+          'Existing user: same details but say "login" only (not "signup").';
+      } else if (rpaSpawn.ok) {
+        reply =
+          modeLine +
+          'Opening Chrome now. RPA will auto signup (new user) or login, then run your task. If OTP/CAPTCHA appears, complete it in Chrome and press Enter in the JARVIS RPA terminal.\n\n' +
+          `Plan: ${plan.summary}`;
+      } else if (rpaSpawn.reason === 'cooldown') {
+        reply = modeLine + 'Chrome RPA is already running — check the browser.\n\n' + `Plan: ${plan.summary}`;
+      } else {
+        reply =
+          modeLine +
+          'Credentials saved. Run in PowerShell:\n\n  .\\scripts\\run-windows-rpa.ps1 -Headed -Pause\n\n' +
+          `Plan: ${plan.summary}`;
+      }
+
+      return res.json({
+        reply,
+        websiteRpa: true,
+        plan,
+        authMode,
+        authModeDescription: plan.authModeDescription,
+        credentialsSaved: credsOk,
+        rpaStarted: !!rpaSpawn.ok,
+        rpaSpawn,
+        language: replyLang
+      });
+    }
+
     // ── Supplier RFQ: background job (avoids mobile/Render HTTP timeout) ──
-    if (isRfqIntent(message)) {
+    if (
+      isRfqIntent(message) &&
+      !hasVoiceCredentials(voiceCreds) &&
+      !/\b(workflow|login|signup|sign\s*up|open\s+\w+\s+to)\b/i.test(message)
+    ) {
       console.log('[jarvis/chat] RFQ auto pipeline (background job)');
       const { startRfqJob } = require('./rfq/rfq-jobs');
       const jobId = startRfqJob(message, () => runRfqPipelineAuto(message, null));

@@ -46,4 +46,7 @@ class TaskerBridge {
 
   /// New account signup (vars: %email %password %app %command).
   static const taskAppRegister = 'Jarvis_App_Register';
+
+  /// Full website RPA: search → seller chat → collect email (vars: %site %query %step %message).
+  static const taskWebsiteWorkflow = 'Jarvis_Website_Workflow';
 }

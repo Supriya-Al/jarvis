@@ -21,6 +21,13 @@ class RfqSupplierVoice {
     // Browser: open X website in chrome and search for Y (no full RFQ pipeline).
     if (BrowserIntent.isWebsiteChromeSearchCommand(phrase)) return false;
 
+    if (RegExp(
+      r'\b(workflow|rpa|full\s+process|login.*register|register.*login|collect\s+email|communicat.*seller|chat.*seller|seller.*chat)\b',
+      caseSensitive: false,
+    ).hasMatch(t)) {
+      return false;
+    }
+
     final hasProduct = RegExp(
       r'\b(water\s*bottles?|bottles?|pet\s*bottle|packaging|product|goods|item)\b',
       caseSensitive: false,

@@ -10,10 +10,17 @@ const {
   sendRfqViaWhatsApp,
   whatsappReady,
   wantsWhatsAppChannel,
+  parseUserIntent,
   readDb,
   updateCampaign,
   getCampaign
 } = require('./rfq-pipeline');
+const {
+  enrichOneSupplier,
+  cleanSupplierUrl,
+  isValidBusinessEmail
+} = require('../lib/company-enrich');
+const { detectPlatformFromLink } = require('../lib/rfq-search');
 
 function registerRfqRoutes(app, { callGemini }) {
   const callGeminiJson = async (userMessage, systemPrompt) => {
@@ -223,6 +230,58 @@ function registerRfqRoutes(app, { callGemini }) {
       res.json({ ok: true, ...sendResult, campaignId });
     } catch (e) {
       console.error('[RFQ] send error:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/api/rfq/enrich-profile', async (req, res) => {
+    try {
+      const url = cleanSupplierUrl(String(req.body?.url || req.body?.profileUrl || '').trim());
+      if (!url || !/^https?:\/\//i.test(url)) {
+        return res.status(400).json({ error: 'url or profileUrl required' });
+      }
+      const plat = detectPlatformFromLink(url);
+      const supplier = {
+        id: `rpa-${Date.now()}`,
+        name: plat.name + ' seller',
+        company: plat.name + ' seller',
+        url,
+        platform: plat.id,
+        platformName: plat.name
+      };
+      await enrichOneSupplier(supplier);
+      const email =
+        supplier.email && isValidBusinessEmail(supplier.email) ? supplier.email : null;
+      res.json({
+        ok: true,
+        url,
+        email,
+        phone: supplier.phone || null,
+        company: supplier.company || supplier.name,
+        whatsapp: supplier.whatsapp || null
+      });
+    } catch (e) {
+      console.error('[RFQ] enrich-profile error:', e.message);
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/api/rfq/send-quotation', async (req, res) => {
+    try {
+      const email = String(req.body?.email || '').trim();
+      if (!email) return res.status(400).json({ error: 'email required' });
+      const message = String(req.body?.message || req.body?.userMessage || '').trim();
+      const intent = await parseUserIntent(message || 'water bottles RFQ', callGeminiJsonWithRetry);
+      const supplier = {
+        id: `rpa-email-${Date.now()}`,
+        name: String(req.body?.sellerName || 'Seller'),
+        company: String(req.body?.sellerName || 'Seller'),
+        email
+      };
+      const sendResult = await sendRfqViaSmtp([supplier], intent);
+      res.json({ ok: true, intent, sendResult });
+    } catch (e) {
+      console.error('[RFQ] send-quotation error:', e.message);
       res.status(500).json({ error: e.message });
     }
   });

@@ -46,7 +46,15 @@ STEP 3 — Create these tasks (exact names)
      c) AutoInput → Write %email → Next
      d) AutoInput → Write %password → Sign in
 
-7) Jarvis_App_Register  (for "open Alibaba app and register")
+7) Jarvis_Website_Workflow  (full B2B site RPA — any website voice workflow)
+   - Variables from JARVIS: %site %site_name %site_url %search_url %query %step %message %email %password %command
+   - Steps (use %step):
+     * search_and_open_seller — tap first supplier / product from search results
+     * open_chat_and_message — open Contact / Chat / Inquiry, type %message (or default RFQ text)
+     * collect_email — copy email from chat or company profile (store in clipboard if needed)
+   - Works with Alibaba, IndiaMART, Amazon, Flipkart, and other sites (adjust AutoInput labels per site).
+
+8) Jarvis_App_Register  (for "open Alibaba app and register")
    - Variables: %app %email %password %command (register_email)
    - JARVIS generates %password and saves it on the phone (encrypted).
    - Suggested actions (Alibaba-style — you must match your screen):
@@ -68,7 +76,13 @@ STEP 4 — Test
 Say in JARVIS: "Open Flipkart and click search"
 (Requires Tasker tasks above; otherwise JARVIS only opens the app.)
 
-WhatsApp / call / SMS / open+website do NOT need Tasker.
+WhatsApp / call / SMS / simple open+website do NOT need Tasker.
+
+Full website RPA (login → search → chat → email → quotation):
+  Say: "Alibaba workflow — login, search water bottle suppliers, chat seller, collect email, send quotation"
+  Or: "Complete website RPA on IndiaMART for PET bottles and send quotation"
+  Requires: Tasker + AutoInput + JARVIS Accessibility + RFQ SMTP on server (.env)
+  UiPath on PC can use the same plan from POST /api/jarvis/website-workflow
 
 Voice account (Accessibility — recommended):
   1) Settings → Accessibility → JARVIS → ON (once)

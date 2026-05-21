@@ -24,6 +24,7 @@ import 'services/native_launcher.dart';
 import 'services/jarvis_stt.dart';
 import 'services/jarvis_tts.dart';
 import 'services/rfq_supplier_voice.dart';
+import 'services/website_rpa_voice.dart';
 import 'services/whatsapp_voice.dart';
 
 const _kJarvisUserAgent =
@@ -68,6 +69,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
   final JarvisTts _tts = JarvisTts();
   final JarvisAutomation _automation = JarvisAutomation();
   final RfqSupplierVoice _rfqVoice = RfqSupplierVoice();
+  final WebsiteRpaVoice _websiteRpa = WebsiteRpaVoice();
   final AppLinks _appLinks = AppLinks();
   late final WebViewController _web;
 
@@ -106,6 +108,7 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
     _tts.dispose();
     _automation.dispose();
     _rfqVoice.dispose();
+    _websiteRpa.dispose();
     super.dispose();
   }
 
@@ -778,6 +781,23 @@ class _JarvisHomePageState extends State<JarvisHomePage> with WidgetsBindingObse
         _status = msg;
       });
       await _tts.speak(msg);
+      return;
+    }
+
+    if (WebsiteRpaVoice.shouldHandle(phrase)) {
+      setState(() => _status = 'Website RPA workflow…');
+      final msg = await _websiteRpa.execute(
+        phrase,
+        web: _web,
+        onProgress: (line) {
+          if (mounted) setState(() => _status = line);
+        },
+      );
+      setState(() {
+        _busy = false;
+        _status = msg;
+      });
+      await _tts.speak(msg.split('\n').first);
       return;
     }
 

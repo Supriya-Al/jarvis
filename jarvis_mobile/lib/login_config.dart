@@ -20,7 +20,8 @@ class JarvisLoginConfig {
   );
 
   /// Fill this if you are not using --dart-define.
-  static const String kLoginEmail = 'avinashmani2003@gmail.com';
+  /// Prefer --dart-define=JARVIS_LOGIN_EMAIL=... for builds; do not commit passwords here.
+  static const String kLoginEmail = 'supriyaarivumani2002@gmail.com';
 
   /// Optional: your existing app password (Alibaba etc.). Empty = auto-generate on register.
   static const String kLoginPassword = '';
