@@ -740,27 +740,6 @@ app.post('/api/jarvis/automation-plan', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────
-// WEBSITE BROWSER RPA — open site search URL (voice on JARVIS web)
-// ─────────────────────────────────────────────
-
-const {
-  executeBrowserCommand: executeWebBrowserRpa
-} = require('./lib/browser-rpa');
-
-app.post('/api/jarvis/browser-rpa', (req, res) => {
-  try {
-    const command = String(req.body?.command || '').trim();
-    if (!command) return res.status(400).json({ error: 'Missing command' });
-    const result = executeWebBrowserRpa(command);
-    if (!result.handled) return res.json({ handled: false });
-    res.json(result);
-  } catch (e) {
-    console.error('[browser-rpa]', e.message);
-    res.status(500).json({ error: e.message });
-  }
-});
-
-// ─────────────────────────────────────────────
 // MICROSOFT EDGE TTS — FREE, NO API KEY
 // ─────────────────────────────────────────────
 
