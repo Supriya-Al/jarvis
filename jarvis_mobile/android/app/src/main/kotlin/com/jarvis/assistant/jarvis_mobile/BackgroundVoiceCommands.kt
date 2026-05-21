@@ -91,16 +91,16 @@ object BackgroundVoiceCommands {
 
         val message = when {
             !launch.dispatched ->
-                "Phone blocked background open. Tap \"Open $label\" below, sir."
-            launch.method == AppLaunchHelper.BackgroundLaunchMethod.MAIN_RELAY ->
-                "Opening $label, sir. Tap \"Open $label\" if it doesn't appear."
+                "Couldn't auto-open. Tap \"Open $label\" below, sir."
+            launch.directStart ->
+                "Opening $label, sir."
             else ->
-                "Opening $label, sir. Tap \"Open $label\" if needed."
+                "Opening $label, sir. Tap \"Open $label\" if it doesn't appear."
         }
 
         return BackgroundCommandResult(
             message = message,
-            openPackage = pkg,
+            openPackage = if (launch.directStart) null else pkg,
             openLabel = label
         )
     }

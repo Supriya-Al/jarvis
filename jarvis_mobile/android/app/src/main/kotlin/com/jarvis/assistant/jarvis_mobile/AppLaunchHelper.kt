@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import kotlin.math.abs
 
@@ -29,7 +30,9 @@ object AppLaunchHelper {
 
     data class BackgroundLaunchResult(
         val method: BackgroundLaunchMethod,
-        val dispatched: Boolean
+        val dispatched: Boolean,
+        /** True when startActivity ran from the foreground service (not only PendingIntent). */
+        val directStart: Boolean = false
     )
 
     private val knownPackages = mapOf(
@@ -84,7 +87,7 @@ object AppLaunchHelper {
     }
 
     /**
-     * Background bell mic: relay-first (best on OxygenOS), then trampoline fallbacks.
+     * Background bell mic: direct startActivity from FGS first (OxygenOS blocks PendingIntent-only).
      */
     fun launchAppFromBackground(context: Context, packageName: String): BackgroundLaunchResult {
         if (!isInstalled(context.packageManager, packageName)) {
@@ -92,20 +95,87 @@ object AppLaunchHelper {
         }
         val appContext = context.applicationContext
 
-        if (launchViaMainActivityRelay(appContext, packageName)) {
-            Log.i(TAG, "launch dispatched via MAIN_RELAY pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.MAIN_RELAY, true)
+        if (launchViaMainActivityRelayDirect(context, packageName)) {
+            Log.i(TAG, "auto launch MAIN_RELAY direct pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.MAIN_RELAY, true, directStart = true)
+        }
+        if (launchViaTrampolineDirect(context, packageName)) {
+            Log.i(TAG, "auto launch TRAMPOLINE direct pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.TRAMPOLINE_DIRECT, true, directStart = true)
+        }
+        if (launchViaMainActivityRelayPending(appContext, packageName)) {
+            Log.i(TAG, "launch pending MAIN_RELAY pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.MAIN_RELAY, true, directStart = false)
         }
         if (launchViaPendingTrampoline(appContext, packageName)) {
-            Log.i(TAG, "launch dispatched via TRAMPOLINE_PENDING pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.TRAMPOLINE_PENDING, true)
-        }
-        if (launchViaTrampolineStart(appContext, packageName)) {
-            Log.i(TAG, "launch dispatched via TRAMPOLINE_DIRECT pkg=$packageName")
-            return BackgroundLaunchResult(BackgroundLaunchMethod.TRAMPOLINE_DIRECT, true)
+            Log.i(TAG, "launch pending TRAMPOLINE pkg=$packageName")
+            return BackgroundLaunchResult(BackgroundLaunchMethod.TRAMPOLINE_PENDING, true, directStart = false)
         }
         Log.w(TAG, "all background launch paths failed pkg=$packageName")
         return BackgroundLaunchResult(BackgroundLaunchMethod.NONE, false)
+    }
+
+    private fun balOptions(): Bundle? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        val opts = ActivityOptions.makeBasic()
+        opts.pendingIntentBackgroundActivityStartMode =
+            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+        return opts.toBundle()
+    }
+
+    private fun startActivityFromBackground(context: Context, intent: Intent): Boolean {
+        return try {
+            val opts = balOptions()
+            if (opts != null) {
+                context.startActivity(intent, opts)
+            } else {
+                context.startActivity(intent)
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "startActivityFromBackground failed: ${e.message}")
+            false
+        }
+    }
+
+    /** Best for OxygenOS: bring JARVIS forward and open target immediately. */
+    fun launchViaMainActivityRelayDirect(context: Context, packageName: String): Boolean {
+        val intent = Intent(context.applicationContext, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+            putExtra(EXTRA_LAUNCH_PACKAGE, packageName)
+            data = Uri.parse("jarvis://open/${Uri.encode(packageName)}")
+        }
+        return startActivityFromBackground(context, intent)
+    }
+
+    private fun launchViaTrampolineDirect(context: Context, packageName: String): Boolean {
+        val intent = Intent(context.applicationContext, LaunchTrampolineActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+            putExtra(LaunchTrampolineActivity.EXTRA_PACKAGE, packageName)
+        }
+        return startActivityFromBackground(context, intent)
+    }
+
+    private fun launchViaMainActivityRelayPending(context: Context, packageName: String): Boolean {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            )
+            putExtra(EXTRA_LAUNCH_PACKAGE, packageName)
+        }
+        return sendLaunchPendingIntent(context, intent, packageName.hashCode() xor 0x7a11)
     }
 
     /** Unique request code per package — never use low IDs (they collided with Stop/Mic PI). */
@@ -131,18 +201,6 @@ object AppLaunchHelper {
         )
     }
 
-    fun launchViaMainActivityRelay(context: Context, packageName: String): Boolean {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-            )
-            putExtra(EXTRA_LAUNCH_PACKAGE, packageName)
-        }
-        return sendLaunchPendingIntent(context, intent, packageName.hashCode() xor 0x7a11)
-    }
-
     private fun launchViaPendingTrampoline(context: Context, packageName: String): Boolean {
         val intent = Intent(context, LaunchTrampolineActivity::class.java).apply {
             addFlags(
@@ -153,31 +211,6 @@ object AppLaunchHelper {
             putExtra(LaunchTrampolineActivity.EXTRA_PACKAGE, packageName)
         }
         return sendLaunchPendingIntent(context, intent, packageName.hashCode())
-    }
-
-    private fun launchViaTrampolineStart(context: Context, packageName: String): Boolean {
-        val intent = Intent(context, LaunchTrampolineActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_ACTIVITY_NO_ANIMATION
-            )
-            putExtra(LaunchTrampolineActivity.EXTRA_PACKAGE, packageName)
-        }
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val opts = ActivityOptions.makeBasic()
-                opts.pendingIntentBackgroundActivityStartMode =
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                context.startActivity(intent, opts.toBundle())
-            } else {
-                context.startActivity(intent)
-            }
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "trampoline direct start failed: ${e.message}")
-            false
-        }
     }
 
     private fun sendLaunchPendingIntent(context: Context, intent: Intent, requestCode: Int): Boolean {

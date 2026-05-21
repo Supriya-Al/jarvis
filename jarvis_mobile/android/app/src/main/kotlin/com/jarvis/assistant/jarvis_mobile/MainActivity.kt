@@ -5,9 +5,11 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -16,6 +18,14 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+
+    private var relayHandled = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        relayHandled = handleBackgroundLaunchRelay()
+    }
+
     private val launcherChannel = "com.jarvis.assistant/app_launcher"
     private val foregroundChannel = "com.jarvis.assistant/foreground"
     private val foregroundEvents = "com.jarvis.assistant/foreground_events"
@@ -183,7 +193,11 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (handleBackgroundLaunchRelay()) return
+        relayHandled = false
+        if (handleBackgroundLaunchRelay()) {
+            relayHandled = true
+            return
+        }
         if (intent.getBooleanExtra(JarvisForegroundService.EXTRA_WAKE, false)) {
             JarvisEventBridge.send("wake")
         }
@@ -196,23 +210,36 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        handleBackgroundLaunchRelay()
+        if (!relayHandled) {
+            relayHandled = handleBackgroundLaunchRelay()
+        }
     }
 
     /**
-     * Foreground service relays open-app here (allowed BAL), then JARVIS goes to back.
+     * Foreground service brings JARVIS here to open the target app (BAL-safe), then goes to back.
      */
     private fun handleBackgroundLaunchRelay(): Boolean {
         val pkg = intent?.getStringExtra(AppLaunchHelper.EXTRA_LAUNCH_PACKAGE)?.trim().orEmpty()
         if (pkg.isEmpty()) return false
         intent.removeExtra(AppLaunchHelper.EXTRA_LAUNCH_PACKAGE)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+        @Suppress("DEPRECATION")
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        )
+
         AppLaunchHelper.launchPackageDirect(this, pkg)
         Handler(Looper.getMainLooper()).postDelayed({
             try {
                 moveTaskToBack(true)
             } catch (_: Exception) {
             }
-        }, 600)
+        }, 1000)
         return true
     }
 
