@@ -224,9 +224,25 @@ function parseIntentFallback(userMessage) {
   const budgetM =
     t.match(/\bbudget\s+(?:is\s+)?\$?\s*(\d+)/i) ||
     t.match(/\b(\d+)\s*dollars?\b/i);
-  let product = 'water bottles';
-  if (/\bpet\s*bottle/i.test(t)) product = 'PET bottles';
+  // Extract product from "about X", "for X", or "search X" patterns first
+  let product = '';
+  const aboutM = t.match(/\babout\s+(.+?)(?:\s+supplier|\s+seller|\s+and\s+|$)/i);
+  const forM = t.match(/\bfor\s+([a-z][\w\s]{1,30}?)(?:\s+supplier|\s+seller|\s+and\s+|$)/i);
+  const searchM = t.match(/\bsearch\s+(.+?)(?:\s+supplier|\s+seller|\s+on\s+|\s+and\s+|$)/i);
+  const rawProduct = (aboutM?.[1] || forM?.[1] || searchM?.[1] || '').trim()
+    .replace(/\b(supplier|seller|alibaba|indiamart|chat|quotation|and|for|the|with)\b/gi, '')
+    .replace(/\s+/g, ' ').trim();
+  if (rawProduct.length >= 2) product = rawProduct;
+
+  if (/\b(gaming\s+laptops?|laptops?|notebooks?)\b/i.test(t)) product = 'laptops';
+  else if (/\b(phones?|smartphones?)\b/i.test(t)) product = 'phones';
+  else if (/\bpet\s*bottle/i.test(t)) product = 'PET bottles';
   else if (/\b(?:w)?ater\s*bottle/i.test(t) || /\bbottle/i.test(t)) product = 'water bottles';
+  else if (/\b(electronics|monitors?|tablets?|headphones?|chairs?|watches?|bags?|shoes?)\b/i.test(t)) {
+    const m = t.match(/\b(electronics|monitors?|tablets?|headphones?|chairs?|watches?|bags?|shoes?)\b/i);
+    if (m) product = m[1];
+  }
+  if (!product) product = 'products';
   return {
     product,
     brand: null,
@@ -724,6 +740,11 @@ function isRfqIntent(text) {
   if (isPersonalEmailOrCalendarOnly(text)) return false;
 
   try {
+    const { isBrowserAutomationIntent } = require('../lib/natural-workflow-intent');
+    if (isBrowserAutomationIntent(text)) return false;
+  } catch (_) {}
+
+  try {
     const { parseVoiceCredentials, hasVoiceCredentials } = require('../lib/voice-credentials');
     if (hasVoiceCredentials(parseVoiceCredentials(text))) return false;
   } catch (_) {}
@@ -749,13 +770,12 @@ function isRfqIntent(text) {
     /\b(whatsapp|whats\s*app|send.*quotation|quotation.*whatsapp)\b/i.test(t);
 
   const openWebSearch =
-    /\bopen\b[\s\S]{0,40}\b(website|site|web)\b[\s\S]{0,80}\b(search|find|supplier)/i.test(t) ||
-    /\bopen\b[\s\S]{0,30}\balibaba\b[\s\S]{0,80}\b(search|supplier|quotation|quatation)/i.test(t);
+    /\bopen\b[\s\S]{0,40}\b(website|site|web)\b[\s\S]{0,80}\b(search|find|supplier)/i.test(t);
 
   const sendQuote =
     /\b(send|sending)\b[\s\S]{0,40}\b(quotation|quatation|quote|rfq)\b/i.test(t);
 
-  if (openWebSearch && (hasProduct || hasSourcing)) return true;
+  if (openWebSearch && (hasProduct || hasSourcing) && !/\b(chat|message)\b/i.test(t)) return true;
   if (sendQuote && hasProduct && (hasQty || hasBudget || hasSourcing)) return true;
   if (hasProduct && (hasQty || hasBudget)) return true;
   if (hasSourcing && hasProduct) return true;
@@ -1079,6 +1099,7 @@ module.exports = {
   getSmtpConfig,
   parseJsonFromAi,
   parseUserIntent,
+  parseIntentFallback,
   parseProfileUrlsFromInput,
   formatRfqSummary,
   runRfqPipeline,

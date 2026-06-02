@@ -8,23 +8,28 @@ class VoiceCredentialsParser {
     r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}',
     caseSensitive: false,
   );
+  static const _passwordLabel =
+      r'(?:password|pass\s*word|paswaord|pasword|passwrd|passwd|pwd)';
+
   static final _firstName = RegExp(
-    r"\b(?:first\s*name|firstname)\s*(?:is|:)?\s*([a-zA-Z][a-zA-Z\s'-]{0,40}?)(?=\s+(?:last\s*name|lastname|password|email|and|then|register|login|search|on|in)\b|$)",
+    r"\b(?:first\s*name|firstname)\s*(?:is|:)?\s*([a-zA-Z][a-zA-Z\s'-]{0,40}?)(?=\s+(?:last\s*name|lastname|$_passwordLabel|email|and|then|register|login|search|on|in|workflow|alibaba)\b|$)",
     caseSensitive: false,
   );
   static final _lastName = RegExp(
-    r"\b(?:last\s*name|lastname)\s*(?:is|:)?\s*([a-zA-Z][a-zA-Z\s'-]{0,40}?)(?=\s+(?:first\s*name|password|email|and|then|register|login|search|on|in)\b|$)",
+    r"\b(?:last\s*name|lastname)\s*(?:is|:)?\s*([a-zA-Z][a-zA-Z\s'-]{0,40}?)(?=\s+(?:first\s*name|$_passwordLabel|email|and|then|register|login|search|on|in|workflow|alibaba)\b|$)",
     caseSensitive: false,
   );
   static final _password = RegExp(
-    r'\b(?:password|pass\s*word|pwd)\s*(?:is|:)?\s*(.+?)(?=\s+(?:first\s*name|last\s*name|email|and|then|register|login|search|on|in|workflow|alibaba|indiamart|amazon|flipkart|ebay)\b|$)',
+    r'\b$_passwordLabel\s*(?:is|:)?\s*(.+?)(?=\s+(?:first\s*name|last\s*name|email|and|then|register|login|search|on|in|workflow|alibaba|indiamart|amazon|flipkart|ebay)\b|$)',
     caseSensitive: false,
   );
 
   static String normalizeSpoken(String text) {
     return text
+        .replaceAll(RegExp(r'\b(?:paswaord|pasword|passwrd)\b', caseSensitive: false), 'password')
         .replaceAll(RegExp(r'\s+at\s+', caseSensitive: false), '@')
         .replaceAll(RegExp(r'\s+dot\s+', caseSensitive: false), '.')
+        .replaceAll(RegExp(r',\s*'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
   }

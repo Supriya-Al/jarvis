@@ -9,6 +9,7 @@ node_modules/
 .jarvis-rpa-account-state.json
 .jarvis-voice-session.json
 .jarvis-rpa-command.txt
+.jarvis-rpa-session-report.json
 .jarvis-run-once.bat
 
 # Google OAuth sensitive files
@@ -48,3 +49,10 @@ temp/
 
 # RFQ campaign data (local)
 data/
+
+# Local queue/RPA runtime artifacts
+.jarvis-queue.json
+.jarvis-queue-run.bat
+.jarvis-rpa-profiles/
+.jarvis-sheet-id.json
+debug-*.png

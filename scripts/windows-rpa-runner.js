@@ -21,7 +21,16 @@ const {
   resolveAuthMode,
   authModeDescription
 } = require('../lib/website-rpa-workflow');
-const { launchStealthBrowser, humanClick, humanDelay } = require('../lib/playwright-stealth');
+const { launchStealthBrowser, humanDelay, warmHomepageBehavior } = require('../lib/playwright-stealth');
+const {
+  runTopSuppliersOutreach,
+  buildRfqChatMessage,
+  wantsFullSupplierOutreach,
+  isSupplierEmail
+} = require('../lib/alibaba-supplier-rpa');
+const { parseIntentFallback } = require('../rfq/rfq-pipeline');
+const { chatNegotiationEnabled, mergeBuyerIntent } = require('../lib/rfq-buyer-safe-profile');
+const { step, ok, fail, info, summaryBox } = require('../lib/rpa-step-log');
 const { isSiteRegistered, loadSiteState } = require('../lib/rpa-account-state');
 const {
   parseVoiceCredentials,
@@ -47,6 +56,9 @@ const {
   waitForManualAuthComplete,
   resumeAuthAfterManual,
   detectAlibabaOtpMode,
+  detectCaptchaOrBlock,
+  tryAutoAlibabaAuthSteps,
+  detectAlibabaSessionConfirm,
   getSiteAuthStartUrl,
   SITE_LOGIN_URLS,
   SITE_REGISTER_URLS,
@@ -87,7 +99,12 @@ async function applyVoiceCredentials() {
   const remote = await fetchVoiceSessionFromServer();
   const session = loadVoiceSession();
   const fromPhrase = parseVoiceCredentials(command);
+  const envCreds = {
+    email: (process.env.RPA_LOGIN_EMAIL || '').trim(),
+    password: (process.env.RPA_LOGIN_PASSWORD || '').trim()
+  };
   const credentials = {
+    ...envCreds,
     ...(remote?.credentials || {}),
     ...(session?.credentials || {}),
     ...fromPhrase
@@ -119,16 +136,21 @@ const JARVIS_BASE = (process.env.JARVIS_PUBLIC_URL || 'http://localhost:3000').r
 
 function extractEmails(text) {
   const re = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-  const junk = /^(noreply|no-reply|support@facebook|mailer-daemon|.*@alibaba\.com$)/i;
   const loginEmail = getLoginCredentials().email.toLowerCase();
-  return [...new Set((text.match(re) || []).filter((e) => !junk.test(e) && e.toLowerCase() !== loginEmail))];
+  return [...new Set((text.match(re) || []).filter((e) => isSupplierEmail(e, loginEmail)))];
 }
 
-async function sendQuotation(sellerEmail, sellerName) {
+async function sendQuotation(sellerEmail, sellerName, product) {
   const res = await axios.post(
     `${JARVIS_BASE}/api/rfq/send-quotation`,
-    { email: sellerEmail, message: command, sellerName: sellerName || 'Seller' },
-    { timeout: 60000 }
+    {
+      email: sellerEmail,
+      message: command,
+      sellerName: sellerName || 'Seller',
+      rpaFast: true,
+      product: product || 'water bottle'
+    },
+    { timeout: 25000 }
   );
   return res.data;
 }
@@ -196,11 +218,13 @@ async function run() {
   });
   const context = stealthCtx;
   let page = stealthPage;
+  let keepBrowserOpen = process.env.RPA_KEEP_BROWSER_OPEN !== '0';
+  let outreachReport = null;
 
   try {
     if (getSiteAuthStartUrl(plan.site, authMode)) {
       console.log(
-        '[1/5] Open',
+        '[1/7] Open',
         plan.siteName,
         isNewUserAuthMode(authMode) ? 'homepage → signup' : 'homepage → login',
         '→',
@@ -210,13 +234,13 @@ async function run() {
         forceNavigate: true
       });
     } else {
-      console.log('[1/5] Open', plan.homeUrl);
+      console.log('[1/7] Open', plan.homeUrl);
       page = await prepareWorkflowBrowser(context, page, plan.homeUrl, (m) => console.log('[browser]', m));
       await humanDelay(2000, 3500);
     }
 
     console.log(
-      '[2/5] Auto auth:',
+      '[2/7] Auto auth:',
       isNewUserAuthMode(authMode) ? 'signup → login (RPA)' : 'login (RPA)',
       '— pause only if OTP/CAPTCHA appears'
     );
@@ -230,48 +254,61 @@ async function run() {
     loginResult.siteId = plan.site;
     console.log('[auth result]', JSON.stringify(loginResult));
 
+    if (!(await detectLoggedIn(page)) && plan.site === 'alibaba') {
+      if (await detectAlibabaSessionConfirm(page)) {
+        console.log('[auth] Auto-clicking "Continue as" Yes…');
+      }
+      await tryAutoAlibabaAuthSteps(page, 10000, (m) => console.log('[auth]', m));
+      if (await detectLoggedIn(page, plan.site)) {
+        loginResult = { ok: true, action: 'session_confirm', url: page.url() };
+        console.log('[auth] Logged in after session confirm');
+      }
+    }
+
     if (!(await detectLoggedIn(page)) && (await needsManualAuthIntervention(page, loginResult))) {
       const otp = await detectAlibabaOtpMode(page);
       console.log(
         otp
           ? '[auth] OTP detected — complete verification in Chrome'
-          : '[auth] Manual step needed (CAPTCHA, email verify, or Rules Center)'
+          : '[auth] Waiting for CAPTCHA / OTP / email verify (auto-polling, no Enter needed)…'
       );
 
-      if (pauseMode) {
-        const onReg = /union_reg|login\.alibaba\.com\/reg/i.test(page.url() || '');
-        console.log(
-          onReg
-            ? '\n>>> PAUSE: If the signup form is filled, click "Create Account" in Chrome (or finish CAPTCHA), then press Enter…'
-            : '\n>>> PAUSE: Complete OTP / CAPTCHA / login in Chrome, then press Enter…'
-        );
-        console.log('>>> JARVIS will close Rules Center tabs and open your product search next.');
-        await new Promise((r) => process.stdin.once('data', r));
+      const waited = await waitForManualAuthComplete(page, {
+        maxMs: 180000,
+        siteId: plan.site,
+        timeout: 10000,
+        log: (m) => console.log(m)
+      });
+      if (!waited.ok) {
+        console.log('[auth] Timed out — complete OTP/CAPTCHA in Chrome and re-run.');
+      } else {
+        loginResult = { ok: true, action: 'manual_auth_complete' };
+      }
+      if (!(await detectLoggedIn(page))) {
         page = await ensureWorkflowPage(context, page, (m) => console.log('[browser]', m));
-        console.log('[browser] Active tab:', (page.url() || '').slice(0, 70));
         loginResult = await resumeAuthAfterManual(page, {
           siteId: plan.site,
           authMode,
           timeout: 10000
         });
-        console.log('[auth after manual]', JSON.stringify(loginResult));
-      } else {
-        const waited = await waitForManualAuthComplete(page, {
-          maxMs: 180000,
-          log: (m) => console.log(m)
+        console.log('[auth after wait]', JSON.stringify(loginResult));
+      }
+
+      if (pauseMode && !(await detectLoggedIn(page, plan.site))) {
+        const onReg = /union_reg|login\.alibaba\.com\/reg/i.test(page.url() || '');
+        console.log(
+          onReg
+            ? '\n>>> PAUSE (optional): Finish signup/CAPTCHA in Chrome, then press Enter…'
+            : '\n>>> PAUSE (optional): Finish OTP/CAPTCHA in Chrome, then press Enter…'
+        );
+        await new Promise((r) => process.stdin.once('data', r));
+        page = await ensureWorkflowPage(context, page, (m) => console.log('[browser]', m));
+        loginResult = await resumeAuthAfterManual(page, {
+          siteId: plan.site,
+          authMode,
+          timeout: 10000
         });
-        if (!waited.ok) {
-          console.log('[auth] Timed out waiting — re-run with --pause or complete OTP faster.');
-        } else {
-          loginResult = { ok: true, action: 'manual_auth_complete' };
-        }
-        if (!(await detectLoggedIn(page))) {
-          loginResult = await resumeAuthAfterManual(page, {
-            siteId: plan.site,
-            authMode,
-            timeout: 10000
-          });
-        }
+        console.log('[auth after Enter]', JSON.stringify(loginResult));
       }
     } else if (!loginResult.ok) {
       await page.waitForTimeout(4000);
@@ -291,77 +328,202 @@ async function run() {
       );
     }
 
-    console.log('[3/5] Product search:', plan.query, '→', plan.searchUrl);
+    if (plan.site === 'alibaba') {
+      console.log('[search] Warm-up on homepage before search (reduces unusual-traffic CAPTCHA)…');
+      page = await ensureWorkflowPage(context, page, (m) => console.log('[browser]', m));
+      await warmHomepageBehavior(page);
+      await humanDelay(2000, 3500);
+    }
+
+    console.log('[3/7] Product search:', plan.query, '→', plan.searchUrl);
     if (plan.site === 'alibaba') {
       page = await goToAlibabaProductSearch(page, context, plan.searchUrl, (m) =>
         console.log('[search]', m)
       );
+      if (await detectCaptchaOrBlock(page)) {
+        const { trySolveAlibabaSlideCaptcha } = require('../lib/alibaba-slide-captcha');
+        console.log('[search] Unusual traffic — auto slide verify…');
+        await trySolveAlibabaSlideCaptcha(page, (m) => console.log('[search]', m));
+      }
     } else {
       page = await safeNavigate(page, context, plan.searchUrl, (m) => console.log('[search]', m));
       await page.bringToFront().catch(() => {});
     }
     await page.waitForTimeout(5000);
+    if (await detectCaptchaOrBlock(page)) {
+      const blockUrl = page.url();
+      console.error(
+        '[search] Alibaba blocked this session (unusual traffic / captcha). Complete verification in Chrome and rerun.'
+      );
+      throw new Error(`alibaba_unusual_traffic_block:${blockUrl}`);
+    }
     console.log(
       '[search] Chrome should show "' + plan.query + '" products (URL contains trade/search or SearchText=)'
     );
 
-    if (pauseMode) {
-      console.log('\n>>> PAUSE: Check product listings above, then open a seller / chat if you want, press Enter...');
-      await new Promise((r) => process.stdin.once('data', r));
+    const { isBrowserAutomationIntent } = require('../lib/natural-workflow-intent');
+    // Force outreach when called from queue poller (RPA_FORCE_OUTREACH=1) or when command has chat keywords
+    const doFullOutreach =
+      plan.site === 'alibaba' &&
+      (process.env.RPA_FORCE_OUTREACH === '1' ||
+        wantsFullSupplierOutreach(command) ||
+        wantsFullSupplierOutreach(rawVoiceCommand));
+
+    let collectedEmails = [];
+
+    if (doFullOutreach && plan.site === 'alibaba') {
+      const maxSuppliers = plan.maxSuppliers || parseInt(process.env.RPA_TOP_SUPPLIERS || '3', 10) || 3;
+      const buyerIntent = mergeBuyerIntent(parseIntentFallback(command), command, plan.query);
+      step(4, 7, `Contact top ${maxSuppliers} suppliers — WATCH CHROME for chat typing`);
+      if (chatNegotiationEnabled()) {
+        info('Chat-until-quote ON: auto-reply qty/spec/shipping — no personal phone or home address');
+      } else {
+        info('Each supplier: open product → Chat now → type message → Send (set RPA_CHAT_UNTIL_QUOTE=1 for follow-up)');
+      }
+      const outreach = await runTopSuppliersOutreach(page, context, {
+        maxSuppliers,
+        searchUrl: plan.searchUrl,
+        query: plan.query,
+        command,
+        intent: buyerIntent,
+        loginEmail: creds.email,
+        message: buildRfqChatMessage(plan.query, command, buyerIntent),
+        enrichProfile,
+        log: (m) => console.log('[outreach]', m)
+      });
+      outreachReport = outreach;
+      collectedEmails = outreach.emails || [];
+      console.log('[outreach] suppliers tried:', outreach.listingsTried || 0);
+      console.log('[outreach] emails:', collectedEmails.join(', ') || 'none');
+      for (const s of outreach.suppliers || []) {
+        console.log(
+          '[outreach] ',
+          (s.listingUrl || s.url || '').slice(0, 70),
+          '| chat:',
+          s.chat?.reason || 'n/a',
+          '| quote:',
+          s.quotationReceived ? 'YES' : 'pending',
+          '| emails:',
+          (s.emails || []).join(',') || 'none'
+        );
+      }
     } else {
-      for (const text of [
-        'Contact supplier',
-        'Chat now',
-        'Chat',
-        'Inquiry',
-        'Send inquiry',
-        'Contact',
-        'View details'
-      ]) {
+      // Browse-only mode: search results are visible in Chrome — no chat attempted
+      step(4, 7, `Browse mode — showing "${plan.query}" products in Chrome`);
+      info('Say "chat with suppliers about ' + plan.query + '" or "get quotation for ' + plan.query + '" to start supplier outreach');
+    }
+
+    if (!collectedEmails.length) {
+      console.log('[5/7] Collect email from current page');
+      const html = await page.content();
+      collectedEmails = extractEmails(html);
+      const profileUrl = page.url();
+      if (!collectedEmails.length && profileUrl.startsWith('http')) {
         try {
-          const link = page.getByText(new RegExp(text, 'i')).first();
-          if (await link.isVisible({ timeout: 2000 }).catch(() => false)) {
-            await humanClick(page, link, 5000);
-            await humanDelay(2500, 4000);
-            break;
-          }
-        } catch (_) {}
-      }
-    }
-
-    console.log('[4/5] Collect email');
-    const html = await page.content();
-    let emails = extractEmails(html);
-    const profileUrl = page.url();
-    if (!emails.length && profileUrl.startsWith('http')) {
-      try {
-        const enriched = await enrichProfile(profileUrl);
-        if (enriched.email) emails = [enriched.email];
-        console.log('[enrich-profile]', enriched.email || 'none');
-      } catch (e) {
-        console.warn('[enrich-profile]', e.message);
-      }
-    }
-    console.log('[emails found]', emails.slice(0, 5).join(', ') || 'none');
-
-    if (emails[0]) {
-      console.log('[5/5] Send quotation to', emails[0]);
-      try {
-        const sent = await sendQuotation(emails[0], plan.siteName);
-        console.log('[quotation]', JSON.stringify(sent.sendResult || sent, null, 2));
-      } catch (e) {
-        console.error('[quotation failed]', e.response?.data || e.message);
+          const enriched = await enrichProfile(profileUrl);
+          if (enriched.email) collectedEmails = [enriched.email];
+          console.log('[enrich-profile]', enriched.email || 'none');
+        } catch (e) {
+          console.warn('[enrich-profile]', e.message);
+        }
       }
     } else {
-      console.log('[5/5] No seller email yet — use --pause and open supplier profile.');
+      console.log('[5/7] Emails from supplier chats:', collectedEmails.join(', '));
     }
 
-    if (headed) {
-      console.log('\nBrowser open 45s for review…');
-      await page.waitForTimeout(45000);
+    step(6, 7, 'Quotation email (real supplier addresses only)');
+    const realEmails = collectedEmails.filter((e) => isSupplierEmail(e, creds.email));
+    if (!realEmails.length) {
+      info('No supplier email found on page — chat RFQ is the main channel');
+      info('Ignored Alibaba system addresses (Buyer_Help@service.alibaba.com, etc.)');
+    }
+    let sentCount = 0;
+    for (let i = 0; i < Math.min(realEmails.length, 3); i++) {
+      const em = realEmails[i];
+      const sup =
+        outreachReport?.suppliers?.[i]?.supplierName || `${plan.siteName} supplier ${i + 1}`;
+      try {
+        info(`Sending SMTP quotation to ${em}…`);
+        const sent = await sendQuotation(em, sup, plan.query);
+        ok(`Email sent to ${em}`);
+        sentCount++;
+      } catch (e) {
+        fail(`Email to ${em}: ${e.response?.data?.error || e.message}`);
+      }
+      await page.waitForTimeout(1500);
+    }
+    step(7, 7, 'Done — review in Chrome');
+    if (!sentCount) {
+      info('Website chat is where suppliers reply; email only when a real address is visible');
+    }
+
+    const reportPath = path.join(__dirname, '..', '.jarvis-rpa-session-report.json');
+    const rfqMsg = buildRfqChatMessage(plan.query, command);
+    const report = {
+      finishedAt: new Date().toISOString(),
+      query: plan.query,
+      searchUrl: plan.searchUrl,
+      quotationEmailsSent: sentCount,
+      rfqChatMessage: rfqMsg,
+      suppliers: (outreachReport?.suppliers || []).map((s) => ({
+        supplierName: s.supplierName,
+        listingUrl: s.listingUrl,
+        pageUrl: s.url,
+        rankMeta: s.rankMeta || null,
+        messageSent: s.messageSent || s.chat?.messageSent,
+        chatStatus: s.chat?.reason,
+        quotationReceived: !!s.quotationReceived,
+        quotation: s.quotation || s.negotiation?.quotation || null,
+        negotiationTurns: s.negotiation?.turns?.length ?? 0,
+        chatSnippets: s.chatSnippets || s.chat?.chatSnippets || [],
+        emails: s.emails || []
+      }))
+    };
+    // Add allEmails summary for queue poller
+    report.allEmails = [...new Set(
+      (outreachReport?.suppliers || []).flatMap(s => s.emails || []).filter(Boolean)
+    )];
+    fs.writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8');
+    const summaryLines = [
+      `Search: ${plan.query}`,
+      `Suppliers contacted: ${report.suppliers.length}`,
+      `Chat sent: ${report.suppliers.filter((s) => s.chatStatus === 'message_sent').length}`,
+      `Emails sent: ${sentCount}`,
+      `Report: .jarvis-rpa-session-report.json`
+    ];
+    summaryBox(summaryLines);
+    for (const s of report.suppliers) {
+      const st = s.chatStatus === 'message_sent' ? '✓ CHAT SENT' : '✗ ' + (s.chatStatus || 'failed');
+      console.log(`  ${st} | ${s.supplierName || 'Supplier'}`);
+      console.log(`    Message: ${(s.messageSent || '').slice(0, 90)}…`);
+    }
+
+    if (keepBrowserOpen) {
+      console.log('\n>>> Chrome stays OPEN so you can read supplier chats (Messages panel on the right).');
+      await page.bringToFront().catch(() => {});
+      if (process.env.RPA_FROM_QUEUE === '1') {
+        // Queue mode: force-exit immediately so the terminal closes and queue updates.
+        // On Windows, Chrome (child process) survives parent Node.js exit — stays open.
+        console.log('>>> Queue mode: terminal closing now. Chrome stays open — close it yourself when done.');
+        console.log('\n[DONE]');
+        process.exit(0);
+      } else if (process.stdin.isTTY) {
+        console.log('>>> Review conversations, then close Chrome yourself or press Enter in this terminal to end JARVIS RPA.');
+        await new Promise((r) => process.stdin.once('data', r));
+      } else {
+        const reviewMs = parseInt(process.env.RPA_REVIEW_MS || '600000', 10);
+        console.log('[review] Waiting', Math.round(reviewMs / 60000), 'min before auto-close (set RPA_KEEP_BROWSER_OPEN=0 to close immediately)');
+        await page.waitForTimeout(reviewMs);
+        keepBrowserOpen = false;
+      }
+    } else if (headed) {
+      const reviewMs = parseInt(process.env.RPA_REVIEW_MS || '120000', 10);
+      console.log('\nBrowser open', Math.round(reviewMs / 1000), 's for review…');
+      await page.waitForTimeout(reviewMs);
     }
   } finally {
-    if (context) await context.close();
+    if (context && !keepBrowserOpen) await context.close();
+    else if (keepBrowserOpen) console.log('[browser] Left open — close Chrome when finished reviewing chats.');
   }
 
   console.log('\n[DONE]');

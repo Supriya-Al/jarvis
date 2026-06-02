@@ -281,7 +281,8 @@ const SCOPES = [
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/contacts.readonly',
-  'https://www.googleapis.com/auth/contacts.other.readonly'
+  'https://www.googleapis.com/auth/contacts.other.readonly',
+  'https://www.googleapis.com/auth/spreadsheets'
 ];
 
 // ─────────────────────────────────────────────
@@ -741,6 +742,8 @@ app.post('/api/jarvis/automation-plan', async (req, res) => {
 
 const {
   isWebsiteWorkflowIntent,
+  isBrowserAutomationIntent,
+  parseNaturalWorkflow,
   buildWebsiteWorkflowPlan,
   detectAuthModeFromCommand,
   isNewUserAuthMode,
@@ -755,6 +758,25 @@ const {
 } = require('./lib/voice-credentials');
 const { saveVoiceSession, loadVoiceSession } = require('./lib/voice-session');
 const { spawnWindowsRpa } = require('./lib/spawn-windows-rpa');
+
+app.post('/api/jarvis/detect-workflow', (req, res) => {
+  try {
+    const message = String(req.body?.message || req.body?.text || '').trim();
+    if (!message) return res.status(400).json({ error: 'Missing message' });
+    const parsed = parseNaturalWorkflow(message);
+    const websiteRpa = isWebsiteWorkflowIntent(message);
+    const saved = loadVoiceSession();
+    res.json({
+      ok: true,
+      browserRpa: parsed.browserRpa,
+      websiteRpa,
+      ...parsed,
+      hasSavedCredentials: !!(saved?.credentials?.email && saved?.credentials?.password)
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
 
 app.post('/api/jarvis/parse-voice-credentials', (req, res) => {
   try {
@@ -1672,23 +1694,47 @@ app.post('/api/jarvis/chat', async (req, res) => {
     // ── Website RPA (voice credentials → register/login in Chrome, not RFQ, not native app) ──
     const voiceCreds = parseVoiceCredentials(message);
     const websiteCommand = stripCredentialsFromCommand(message) || message;
-    const websiteActionHint =
-      /\b(alibab\w*|indiamart|made[\s-]?in[\s-]?china|amazon|flipkart|ebay|\.com)\b/i.test(message) ||
-      /\b(workflow|website|login|signup|sign\s*up|open\s+\w+\s+to)\b/i.test(message) ||
-      /\b(search|chat|communicat|quotation|supplier|seller)\b/i.test(message);
-    if (
+    const savedSession = loadVoiceSession();
+    const sessionCreds = savedSession?.credentials || {};
+    // Permanent fallback: use .env credentials if session is empty
+    const envCreds = {
+      email: (process.env.RPA_LOGIN_EMAIL || '').trim(),
+      password: (process.env.RPA_LOGIN_PASSWORD || '').trim()
+    };
+    const credsOk =
+      hasVoiceCredentials(voiceCreds) ||
+      hasVoiceCredentials(sessionCreds) ||
+      hasVoiceCredentials(envCreds);
+    const naturalWorkflow = parseNaturalWorkflow(message);
+    const { wantsFullSupplierOutreach } = require('./lib/alibaba-supplier-rpa');
+    const browserRpa =
+      isBrowserAutomationIntent(message) ||
       isWebsiteWorkflowIntent(message) ||
-      (hasVoiceCredentials(voiceCreds) && websiteActionHint)
-    ) {
-      const credsOk = hasVoiceCredentials(voiceCreds);
+      wantsFullSupplierOutreach(message);
+
+    if (browserRpa) {
+      const mergedCreds = { ...sessionCreds, ...voiceCreds };
       const authMode = resolveAuthMode(message, detectAuthModeFromCommand(message));
       if (credsOk) {
-        saveVoiceSession({ command: websiteCommand, credentials: voiceCreds, authMode });
+        saveVoiceSession({
+          command: websiteCommand || savedSession?.command || message,
+          credentials: mergedCreds,
+          authMode
+        });
       }
       const plan = buildWebsiteWorkflowPlan(websiteCommand || message);
       let rpaSpawn = { ok: false, reason: 'no_credentials' };
       if (credsOk) {
-        rpaSpawn = spawnWindowsRpa(message);
+        // If queue poller is active, add to queue and let it handle execution
+        // Otherwise spawn directly as before
+        try {
+          const { appendCommand } = require('./lib/local-queue');
+          appendCommand(websiteCommand || message, 'queued');
+          rpaSpawn = { ok: true, queued: true };
+        } catch (_) {
+          // Fallback to direct spawn if queue fails
+          rpaSpawn = spawnWindowsRpa(message);
+        }
       }
       console.log(
         '[jarvis/chat] Website RPA — creds:',
@@ -1711,13 +1757,23 @@ app.post('/api/jarvis/chat', async (req, res) => {
       let reply;
       if (!credsOk) {
         reply =
-          'I need your real email and password in one message, sir.\n\n' +
-          'New user: email … password … Alibaba workflow signup and login search water bottles.\n\n' +
-          'Existing user: same details but say "login" only (not "signup").';
+          'I understood: ' +
+          naturalWorkflow.summary +
+          '\n\n' +
+          'Say your Alibaba login once (saved for next time):\n' +
+          'email you@gmail.com password YourPass — then repeat:\n' +
+          '"Open alibaba search water bottle suppliers and chat for quotation"\n\n' +
+          'Or include email and password in the same sentence.';
+      } else if (rpaSpawn.ok && rpaSpawn.queued) {
+        reply =
+          modeLine +
+          '✅ Command added to queue! Chrome will open automatically within 30 seconds.\n\n' +
+          'Track progress: http://192.168.1.11:3000/queue\n\n' +
+          `Plan: ${plan.summary}`;
       } else if (rpaSpawn.ok) {
         reply =
           modeLine +
-          'Opening Chrome now. RPA will auto signup (new user) or login, then run your task. If OTP/CAPTCHA appears, complete it in Chrome and press Enter in the JARVIS RPA terminal.\n\n' +
+          'Opening Chrome for full RPA: login → search → top suppliers → auto chat → collect emails → send quotations. If Alibaba shows slide CAPTCHA, complete it once in Chrome.\n\n' +
           `Plan: ${plan.summary}`;
       } else if (rpaSpawn.reason === 'cooldown') {
         reply = modeLine + 'Chrome RPA is already running — check the browser.\n\n' + `Plan: ${plan.summary}`;
@@ -1731,6 +1787,8 @@ app.post('/api/jarvis/chat', async (req, res) => {
       return res.json({
         reply,
         websiteRpa: true,
+        browserRpa: true,
+        naturalWorkflow,
         plan,
         authMode,
         authModeDescription: plan.authModeDescription,
@@ -2154,6 +2212,68 @@ setInterval(() => {
 
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+// ── Local Command Queue Dashboard ─────────────────────────────────────────────
+app.get('/queue', (req, res) => {
+  const { loadQueue } = require('./lib/local-queue');
+  const rows = loadQueue();
+  const statusIcon = { Pending: '⏳', Running: '🔄', Completed: '✅', Failed: '❌' };
+  const rowsHtml = rows.length === 0
+    ? '<tr><td colspan="6" style="text-align:center;color:#888;padding:20px">No commands yet</td></tr>'
+    : [...rows].reverse().map(r => `
+        <tr style="border-bottom:1px solid #eee">
+          <td style="padding:10px;max-width:300px;word-break:break-word">${r.command}</td>
+          <td style="padding:10px;white-space:nowrap">${statusIcon[r.status] || ''} ${r.status}</td>
+          <td style="padding:10px;white-space:nowrap;color:#666">${r.createdAt ? new Date(r.createdAt).toLocaleString('en-IN') : ''}</td>
+          <td style="padding:10px;white-space:nowrap;color:#666">${r.startedAt ? new Date(r.startedAt).toLocaleString('en-IN') : '-'}</td>
+          <td style="padding:10px;white-space:nowrap;color:#666">${r.completedAt ? new Date(r.completedAt).toLocaleString('en-IN') : '-'}</td>
+          <td style="padding:10px;color:#555">${r.notes || ''}</td>
+        </tr>`).join('');
+  const pending   = rows.filter(r => r.status === 'Pending').length;
+  const running   = rows.filter(r => r.status === 'Running').length;
+  const completed = rows.filter(r => r.status === 'Completed').length;
+  const failed    = rows.filter(r => r.status === 'Failed').length;
+  res.send(`<!DOCTYPE html><html><head>
+    <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>JARVIS Command Queue</title>
+    <meta http-equiv="refresh" content="30">
+    <style>
+      body{font-family:sans-serif;margin:0;padding:0;background:#f5f5f5}
+      .header{background:#1a1a2e;color:#fff;padding:20px 30px;display:flex;align-items:center;gap:15px}
+      .header h1{margin:0;font-size:22px}
+      .stats{display:flex;gap:15px;padding:20px 30px;flex-wrap:wrap}
+      .stat{background:#fff;border-radius:10px;padding:15px 25px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.1)}
+      .stat .n{font-size:28px;font-weight:bold}
+      .stat .l{font-size:13px;color:#888;margin-top:4px}
+      table{width:100%;border-collapse:collapse;background:#fff;margin:0 30px;width:calc(100% - 60px);border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.1);overflow:hidden}
+      th{background:#1a1a2e;color:#fff;padding:12px 10px;text-align:left;font-size:13px}
+      tr:hover{background:#f9f9f9}
+      .back{display:inline-block;margin:20px 30px;color:#1a1a2e;text-decoration:none;font-size:14px}
+      .refresh{font-size:12px;color:#aaa;padding:10px 30px}
+    </style>
+  </head><body>
+    <div class="header"><h1>📋 JARVIS Command Queue</h1></div>
+    <div class="stats">
+      <div class="stat"><div class="n" style="color:#f59e0b">${pending}</div><div class="l">⏳ Pending</div></div>
+      <div class="stat"><div class="n" style="color:#3b82f6">${running}</div><div class="l">🔄 Running</div></div>
+      <div class="stat"><div class="n" style="color:#10b981">${completed}</div><div class="l">✅ Completed</div></div>
+      <div class="stat"><div class="n" style="color:#ef4444">${failed}</div><div class="l">❌ Failed</div></div>
+    </div>
+    <table>
+      <thead><tr>
+        <th>Command</th><th>Status</th><th>Created</th><th>Started</th><th>Completed</th><th>Notes</th>
+      </tr></thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div class="refresh">Auto-refreshes every 30 seconds</div>
+    <a class="back" href="/">← Back to JARVIS</a>
+  </body></html>`);
+});
+
+app.get('/api/queue', (req, res) => {
+  const { loadQueue } = require('./lib/local-queue');
+  res.json({ ok: true, rows: loadQueue() });
 });
 
 app.get('/whatsapp', (req, res) => {

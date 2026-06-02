@@ -271,7 +271,18 @@ function registerRfqRoutes(app, { callGemini }) {
       const email = String(req.body?.email || '').trim();
       if (!email) return res.status(400).json({ error: 'email required' });
       const message = String(req.body?.message || req.body?.userMessage || '').trim();
-      const intent = await parseUserIntent(message || 'water bottles RFQ', callGeminiJsonWithRetry);
+      const product = String(req.body?.product || 'water bottle').trim();
+      let intent;
+      if (req.body?.rpaFast) {
+        intent = {
+          product,
+          quantity: Number(req.body?.quantity) || 1000,
+          budgetUsd: Number(req.body?.budgetUsd) || 50,
+          regions: ['China', 'India']
+        };
+      } else {
+        intent = await parseUserIntent(message || 'water bottles RFQ', callGeminiJsonWithRetry);
+      }
       const supplier = {
         id: `rpa-email-${Date.now()}`,
         name: String(req.body?.sellerName || 'Seller'),

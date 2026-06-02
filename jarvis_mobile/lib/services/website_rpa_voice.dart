@@ -37,8 +37,13 @@ class WebsiteRpaVoice {
       r'\b(alibaba|indiamart|made.in.china|amazon|flipkart|ebay|website|\.com)\b',
     ).hasMatch(t);
     final hasChain = RegExp(
-      r'\b(login|register|sign\s*up|search|chat|communicat|collect\s+email|send\s+quotation|quotation|rfq)\b',
+      r'\b(login|register|sign\s*up|search|chat|communicat|collect\s+email|send\s+quotation|quotation|rfq|open)\b',
     ).hasMatch(t);
+
+    if (RegExp(r'\bopen\b.*\balibab\w*\b.*\bsearch\b').hasMatch(t) &&
+        RegExp(r'\b(supplier|chat|quotation)').hasMatch(t)) {
+      return true;
+    }
 
     if (!hasSite || !hasChain) return false;
 

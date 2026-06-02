@@ -2469,18 +2469,30 @@ async function pollRfqJobInBackground(jobId, opts) {
 // ── PROCESS VOICE QUERY ──
 function isWebsiteLikeVoice(text) {
   const t = String(text || '').toLowerCase();
+  if (
+    /\b(alibab\w*|indiamart|made[\s-]?in[\s-]?china)\b/.test(t) &&
+    /\b(open|search|find|go\s+to)\b/.test(t) &&
+    /\b(supplier|seller|chat|quotation|quote)\b/.test(t)
+  ) {
+    return true;
+  }
   return (
     /\b(alibab\w*|indiamart|workflow|login|signup|sign\s*up)\b/.test(t) &&
-    /\b(search|password|email|first\s*name|last\s*name|water)\b/i.test(t)
+    /\b(search|password|email|first\s*name|last\s*name|water|chat|quotation)\b/i.test(t)
   );
 }
 
 async function isWebsiteRpaVoiceIntent(text) {
-  const t = String(text || '').toLowerCase();
-  if (!/\b(alibab\w*|indiamart|amazon|flipkart|ebay|website|workflow|login|signup|sign\s*up|search|open\s+\w+\s+to)\b/.test(t)) {
-    return false;
-  }
   if (isWebsiteLikeVoice(text)) return true;
+  try {
+    const r = await fetch('/api/jarvis/detect-workflow', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text })
+    });
+    const d = await r.json();
+    if (d.browserRpa || d.websiteRpa) return true;
+  } catch (_) {}
   try {
     const r = await fetch('/api/jarvis/parse-voice-credentials', {
       method: 'POST',
@@ -2490,8 +2502,9 @@ async function isWebsiteRpaVoiceIntent(text) {
     const d = await r.json();
     return !!d.hasCredentials;
   } catch {
-    return /\b(email|password|first\s*name|last\s*name)\b/i.test(t) && /@/.test(t);
+    return /\b(email|password)\b/i.test(text) && /@/.test(text);
   }
+  return false;
 }
 
 function fetchJsonTimeout(url, opts, ms = 45000) {
@@ -2515,17 +2528,15 @@ async function handleWebsiteRpaVoice(text, el) {
     el.querySelector('.msg-bub').textContent = reply;
     addVoiceLine('jarvis', reply, { websiteRpa: true });
     const tts = d.rpaStarted
-      ? (d.authMode === 'signup' || d.authMode === 'register'
-        ? 'Opening Chrome for signup sir. Finish creating your account in the browser then press Enter in the JARVIS RPA terminal. Login runs after that.'
-        : 'Opening Chrome for login sir. Complete login in the browser then press Enter in the JARVIS RPA terminal.')
+      ? (d.naturalWorkflow?.summary
+        ? 'Starting full automation sir. ' + d.naturalWorkflow.summary
+        : 'Opening Chrome for Alibaba automation sir. Login, search, chat suppliers, and send quotations.')
       : (d.credentialsSaved
         ? 'Credentials saved sir. Check the terminal window.'
         : reply.slice(0, 200));
     if (d.rpaStarted) {
       toast(
-        d.authMode === 'signup' || d.authMode === 'register'
-          ? 'Chrome opening for SIGNUP first. Finish signup, then press Enter in JARVIS RPA terminal.'
-          : 'Chrome opening for LOGIN. Finish login/CAPTCHA, then press Enter in JARVIS RPA terminal.',
+        d.naturalWorkflow?.summary || 'Chrome RPA: login → search → chat top suppliers → quotations.',
         'success'
       );
     } else if (d.rpaSpawn?.reason === 'cooldown') {
@@ -2723,7 +2734,9 @@ async function processVoiceQuery(text) {
       addVoiceLine('jarvis', reply, { websiteRpa: true });
       speakReply(
         d.rpaStarted
-          ? 'Opening Chrome now sir. Complete captcha then press Enter in the terminal.'
+          ? (d.naturalWorkflow?.summary
+            ? 'Starting automation sir. ' + d.naturalWorkflow.summary
+            : 'Opening Chrome for full supplier automation sir.')
           : reply.slice(0, 220),
         replyLang
       );
