@@ -3,13 +3,26 @@
   "version": "1.0.0",
   "description": "J.A.R.V.I.S. Personal AI Assistant",
   "main": "server.js",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
-    "start": "node server.js",
-    "windows-rpa": "node scripts/windows-rpa-runner.js --headed --pause"
+    "start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 server.js",
+    "windows-rpa": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/windows-rpa-runner.js --headed --pause",
+    "queue-poller": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/rpa-queue-poller.js",
+    "rpa-start": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-rpa-stack.ps1",
+    "repair-conversations": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/repair-conversations.js",
+    "conv-watcher": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/conversation-watcher.js",
+    "conv-processor": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/conversation-processor.js",
+    "postinstall": "node scripts/ensure-sqlite-native.js || exit 0",
+    "queue-consolidate": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/consolidate-supplier-queue.js",
+    "queue-backfill-slots": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/backfill-supplier-reply-slots.js",
+    "queue-reset-failed": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-with-node.ps1 scripts/reset-failed-replies.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.95.2",
     "axios": "^1.6.0",
+    "better-sqlite3": "^11.10.0",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",
     "edge-tts": "^1.0.1",
@@ -19,6 +32,7 @@
     "node-edge-tts": "^1.2.10",
     "nodemailer": "^6.10.1",
     "openai": "^6.37.0",
+    "playwright": "^1.60.0",
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
     "twilio": "^5.13.1",

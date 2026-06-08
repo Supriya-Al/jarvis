@@ -234,7 +234,9 @@ function parseIntentFallback(userMessage) {
     .replace(/\s+/g, ' ').trim();
   if (rawProduct.length >= 2) product = rawProduct;
 
-  if (/\b(gaming\s+laptops?|laptops?|notebooks?)\b/i.test(t)) product = 'laptops';
+  if (/\bgaming\s+laptops?\b/i.test(t)) product = 'gaming laptops';
+  else if (/\blaptops?\b/i.test(t)) product = 'laptops';
+  else if (/\bnotebooks?\b/i.test(t)) product = 'notebooks';
   else if (/\b(phones?|smartphones?)\b/i.test(t)) product = 'phones';
   else if (/\bpet\s*bottle/i.test(t)) product = 'PET bottles';
   else if (/\b(?:w)?ater\s*bottle/i.test(t) || /\bbottle/i.test(t)) product = 'water bottles';

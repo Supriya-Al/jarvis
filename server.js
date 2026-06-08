@@ -1729,8 +1729,23 @@ app.post('/api/jarvis/chat', async (req, res) => {
         // Otherwise spawn directly as before
         try {
           const { appendCommand } = require('./lib/local-queue');
-          appendCommand(websiteCommand || message, 'queued');
-          rpaSpawn = { ok: true, queued: true };
+          const isOutreach = wantsFullSupplierOutreach(websiteCommand || message);
+          let campaignId = null;
+          if (isOutreach) {
+            try {
+              const conv = require('./lib/conversation-engine');
+              conv.ensureConversationDb();
+              const camp = conv.createCampaignFromCommand(websiteCommand || message);
+              campaignId = camp.id;
+            } catch (convErr) {
+              console.warn('[conversation] Campaign create failed:', convErr.message);
+            }
+          }
+          const row = appendCommand(websiteCommand || message, 'queued', {
+            taskType: isOutreach ? 'outreach_bootstrap' : 'generic',
+            campaignId
+          });
+          rpaSpawn = { ok: true, queued: true, taskType: row.taskType, campaignId: row.campaignId };
         } catch (_) {
           // Fallback to direct spawn if queue fails
           rpaSpawn = spawnWindowsRpa(message);
@@ -1765,10 +1780,15 @@ app.post('/api/jarvis/chat', async (req, res) => {
           '"Open alibaba search water bottle suppliers and chat for quotation"\n\n' +
           'Or include email and password in the same sentence.';
       } else if (rpaSpawn.ok && rpaSpawn.queued) {
+        const jarvisBase = (process.env.JARVIS_PUBLIC_URL || 'http://localhost:3000').replace(/\/$/, '');
+        const trackLines =
+          rpaSpawn.taskType === 'outreach_bootstrap'
+            ? `Track all tasks: ${jarvisBase}/queue\n\n`
+            : `Track progress: ${jarvisBase}/queue\n\n`;
         reply =
           modeLine +
           '✅ Command added to queue! Chrome will open automatically within 30 seconds.\n\n' +
-          'Track progress: http://192.168.1.11:3000/queue\n\n' +
+          trackLines +
           `Plan: ${plan.summary}`;
       } else if (rpaSpawn.ok) {
         reply =
@@ -2215,21 +2235,57 @@ app.get('/', (req, res) => {
 });
 
 // ── Local Command Queue Dashboard ─────────────────────────────────────────────
+function escapeQueueHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function taskTypeLabel(taskType) {
+  if (taskType === 'supplier_reply') return '💬 Supplier reply';
+  if (taskType === 'outreach_bootstrap') return '📤 Initial outreach';
+  return '🔍 Search / command';
+}
+
 app.get('/queue', (req, res) => {
-  const { loadQueue } = require('./lib/local-queue');
-  const rows = loadQueue();
+  const { loadQueue, repairPrematureCompletedRows } = require('./lib/local-queue');
+  repairPrematureCompletedRows();
+  const rows = loadQueue().filter((r) => r.status !== 'Superseded');
   const statusIcon = { Pending: '⏳', Running: '🔄', Completed: '✅', Failed: '❌' };
   const rowsHtml = rows.length === 0
-    ? '<tr><td colspan="6" style="text-align:center;color:#888;padding:20px">No commands yet</td></tr>'
-    : [...rows].reverse().map(r => `
+    ? '<tr><td colspan="9" style="text-align:center;color:#888;padding:20px">No commands yet — send a command via JARVIS chat</td></tr>'
+    : [...rows].reverse().map(r => {
+        const replyCell = r.replySent
+          ? `<div class="reply-sent">${escapeQueueHtml(r.replySent)}</div>`
+          : r.outcome === 'skipped' || r.outcome === 'waiting'
+            ? `<div class="reply-wait"><span class="muted">No reply sent</span>${r.skipReason ? `<br><span class="muted">${escapeQueueHtml(r.skipReason)}</span>` : ''}</div>`
+            : r.outcome === 'deal_closed'
+              ? `<div class="reply-wait"><span class="muted">Deal closed — no reply needed</span></div>`
+              : (r.supplierReplyPreview
+                ? `<div class="reply-wait">Inbound:<br><span class="muted">${escapeQueueHtml(r.supplierReplyPreview)}</span></div>`
+                : '<span class="muted">—</span>');
+        const tabLabel = r.tabLabel || (r.command || '').replace(/^open alibaba search /i, '').trim() || '—';
+        const tabCell = r.tabUrl
+          ? `<a class="tab-link" href="${escapeQueueHtml(r.tabUrl)}" target="_blank" rel="noopener">[JARVIS] ${escapeQueueHtml(tabLabel)}</a>`
+          : `<span class="muted">${escapeQueueHtml(tabLabel)}</span>`;
+        const roundTag = r.taskType === 'supplier_reply' && r.replyRound ? ` <span class="muted">· round ${r.replyRound}</span>` : '';
+        const statusText =
+          r.status === 'Running' ? 'Processing' : r.status === 'Pending' ? 'Queued' : r.status;
+        return `
         <tr style="border-bottom:1px solid #eee">
-          <td style="padding:10px;max-width:300px;word-break:break-word">${r.command}</td>
-          <td style="padding:10px;white-space:nowrap">${statusIcon[r.status] || ''} ${r.status}</td>
-          <td style="padding:10px;white-space:nowrap;color:#666">${r.createdAt ? new Date(r.createdAt).toLocaleString('en-IN') : ''}</td>
-          <td style="padding:10px;white-space:nowrap;color:#666">${r.startedAt ? new Date(r.startedAt).toLocaleString('en-IN') : '-'}</td>
-          <td style="padding:10px;white-space:nowrap;color:#666">${r.completedAt ? new Date(r.completedAt).toLocaleString('en-IN') : '-'}</td>
-          <td style="padding:10px;color:#555">${r.notes || ''}</td>
-        </tr>`).join('');
+          <td style="padding:10px;white-space:nowrap;font-size:12px">${taskTypeLabel(r.taskType)}</td>
+          <td style="padding:10px;max-width:240px;word-break:break-word">${escapeQueueHtml(r.command)}</td>
+          <td style="padding:10px;max-width:140px;word-break:break-word;font-size:12px">${tabCell}</td>
+          <td style="padding:10px;white-space:nowrap">${escapeQueueHtml(r.supplierName || '—')}</td>
+          <td style="padding:10px;white-space:nowrap">${statusIcon[r.status] || ''} ${statusText}${roundTag}</td>
+          <td style="padding:10px;white-space:nowrap;color:#666;font-size:12px">${r.createdAt ? new Date(r.createdAt).toLocaleString('en-IN') : ''}</td>
+          <td style="padding:10px;white-space:nowrap;color:#666;font-size:12px">${r.completedAt ? new Date(r.completedAt).toLocaleString('en-IN') : '-'}</td>
+          <td style="padding:10px;max-width:200px;word-break:break-word;font-size:12px;color:#555">${escapeQueueHtml(r.notes || '')}</td>
+          <td style="padding:10px;max-width:260px;word-break:break-word;font-size:12px">${replyCell}</td>
+        </tr>`;
+      }).join('');
   const pending   = rows.filter(r => r.status === 'Pending').length;
   const running   = rows.filter(r => r.status === 'Running').length;
   const completed = rows.filter(r => r.status === 'Completed').length;
@@ -2240,29 +2296,37 @@ app.get('/queue', (req, res) => {
     <meta http-equiv="refresh" content="30">
     <style>
       body{font-family:sans-serif;margin:0;padding:0;background:#f5f5f5}
-      .header{background:#1a1a2e;color:#fff;padding:20px 30px;display:flex;align-items:center;gap:15px}
+      .header{background:#1a1a2e;color:#fff;padding:20px 30px}
       .header h1{margin:0;font-size:22px}
+      .header p{margin:8px 0 0;font-size:13px;color:#94a3b8}
       .stats{display:flex;gap:15px;padding:20px 30px;flex-wrap:wrap}
       .stat{background:#fff;border-radius:10px;padding:15px 25px;text-align:center;box-shadow:0 1px 4px rgba(0,0,0,.1)}
       .stat .n{font-size:28px;font-weight:bold}
       .stat .l{font-size:13px;color:#888;margin-top:4px}
       table{width:100%;border-collapse:collapse;background:#fff;margin:0 30px;width:calc(100% - 60px);border-radius:10px;box-shadow:0 1px 4px rgba(0,0,0,.1);overflow:hidden}
-      th{background:#1a1a2e;color:#fff;padding:12px 10px;text-align:left;font-size:13px}
+      th{background:#1a1a2e;color:#fff;padding:12px 10px;text-align:left;font-size:12px}
       tr:hover{background:#f9f9f9}
       .back{display:inline-block;margin:20px 30px;color:#1a1a2e;text-decoration:none;font-size:14px}
       .refresh{font-size:12px;color:#aaa;padding:10px 30px}
+      .reply-sent{background:#ecfdf5;border-left:3px solid #10b981;padding:8px;border-radius:4px;color:#065f46}
+      .reply-wait{color:#555}
+      .tab-link{color:#2563eb;text-decoration:none;font-weight:600}
+      .tab-link:hover{text-decoration:underline}
     </style>
   </head><body>
-    <div class="header"><h1>📋 JARVIS Command Queue</h1></div>
+    <div class="header">
+      <h1>📋 JARVIS Command Queue</h1>
+      <p>Each search opens its own Chrome tab titled <strong>[JARVIS] search: …</strong>. Tabs stay open — one per command.</p>
+    </div>
     <div class="stats">
-      <div class="stat"><div class="n" style="color:#f59e0b">${pending}</div><div class="l">⏳ Pending</div></div>
-      <div class="stat"><div class="n" style="color:#3b82f6">${running}</div><div class="l">🔄 Running</div></div>
+      <div class="stat"><div class="n" style="color:#f59e0b">${pending}</div><div class="l">⏳ Queued</div></div>
+      <div class="stat"><div class="n" style="color:#3b82f6">${running}</div><div class="l">🔄 Processing</div></div>
       <div class="stat"><div class="n" style="color:#10b981">${completed}</div><div class="l">✅ Completed</div></div>
       <div class="stat"><div class="n" style="color:#ef4444">${failed}</div><div class="l">❌ Failed</div></div>
     </div>
     <table>
       <thead><tr>
-        <th>Command</th><th>Status</th><th>Created</th><th>Started</th><th>Completed</th><th>Notes</th>
+        <th>Type</th><th>Command</th><th>Chrome tab</th><th>Supplier</th><th>Status</th><th>Created</th><th>Completed</th><th>Notes</th><th>Reply sent</th>
       </tr></thead>
       <tbody>${rowsHtml}</tbody>
     </table>
@@ -2301,6 +2365,13 @@ const {
   runRfqPipelineAuto
 } = require('./rfq/rfq-pipeline');
 registerRfqRoutes(app, { callGemini });
+
+try {
+  const { registerConversationRoutes } = require('./lib/conversation-routes');
+  registerConversationRoutes(app, { redirectOnly: true });
+} catch (e) {
+  console.warn('[conversation] Routes not loaded:', e.message);
+}
 
 async function callGeminiJsonForRfq(userMessage, systemPrompt) {
   const jsonHint =
